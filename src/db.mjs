@@ -23,11 +23,12 @@ export async function ensureSchema(env) {
   if (ready) return;
   for (const sql of SCHEMA) await env.DB.prepare(sql).run();
   const c = await env.DB.prepare('SELECT COUNT(*) AS n FROM stations').first();
-  if (!c || !c.n) {
+  // Один batch вместо 109 отдельных запросов: на бесплатном тарифе лимит 50 подзапросов на вызов.
+  if (!c || c.n < STATIONS.length) {
     const now = iso();
-    for (const [id, dev, kw] of STATIONS) {
-      await env.DB.prepare('INSERT OR IGNORE INTO stations(id,devices,power_kw,updated_at) VALUES(?,?,?,?)').bind(id, dev, kw, now).run();
-    }
+    const st = env.DB.prepare('INSERT OR IGNORE INTO stations(id,devices,power_kw,updated_at) VALUES(?,?,?,?)');
+    const rows = STATIONS.map(([id, dev, kw]) => st.bind(id, dev, kw, now));
+    if (env.DB.batch) await env.DB.batch(rows); else for (const r of rows) await r.run();
   }
   ready = true;
 }
