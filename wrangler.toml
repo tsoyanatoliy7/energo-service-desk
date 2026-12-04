@@ -15,7 +15,7 @@ AI_MODEL = "@cf/meta/llama-3.1-8b-instruct-fp8"
 [[d1_databases]]
 binding = "DB"
 database_name = "energo-service-desk-test"
-database_id = "REPLACE_AFTER_CREATE"
+database_id = "25162fac-bd45-4ae3-9604-6c5b817bc392"
 
 [ai]
 binding = "AI"
