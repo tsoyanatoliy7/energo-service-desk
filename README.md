@@ -29,7 +29,7 @@ Cloudflare Worker + D1 (база) + Workers AI (только перевод за
 - `BOT_TOKEN` — токен тестового бота от @BotFather;
 - `ADMIN_TELEGRAM_ID` — Telegram ID админов через запятую;
 - `DESK_KEY` — длинный случайный ключ для входа в админку;
-- необязательно: `ADMIN_EMAILS` (для Cloudflare Access), `REPORT_CHAT_ID` (группа для отчётов).
+- необязательно: `ADMIN_EMAILS` + `ACCESS_TEAM_DOMAIN` + `ACCESS_AUD` (вход через Cloudflare Access; почта принимается только из подписанного JWT `Cf-Access-Jwt-Assertion`), `REPORT_CHAT_ID` (группа для отчётов).
 
 ## Запуск
 

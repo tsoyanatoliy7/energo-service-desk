@@ -32,7 +32,7 @@ export default {
         return new Response('ok');
       }
       if (p === '/setup' && req.method === 'POST') {
-        if (!authorized(req, env)) return new Response('forbidden', { status: 403 });
+        if (!(await authorized(req, env))) return new Response('forbidden', { status: 403 });
         const r = await tg(env, 'setWebhook', { url: `${url.origin}/tg`, secret_token: await webhookSecret(env), allowed_updates: ['message', 'callback_query'], drop_pending_updates: false });
         await tg(env, 'setMyCommands', { commands: [{ command: 'tasks', description: 'Мои задачи' }, { command: 'help', description: 'Как пользоваться' }, { command: 'cancel', description: 'Сбросить черновик' }, { command: 'id', description: 'Мой Telegram ID' }] });
         return Response.json(r);

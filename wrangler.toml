@@ -9,7 +9,10 @@ rules = [{ type = "Text", globs = ["**/*.html"], fallthrough = true }]
 
 [vars]
 AI_MODEL = "@cf/meta/llama-3.1-8b-instruct-fp8"
-# ADMIN_EMAILS = "почта1,почта2"   # для входа через Cloudflare Access
+# Вход через Cloudflare Access (почта проверяется по подписи JWT):
+# ACCESS_TEAM_DOMAIN = "<команда>.cloudflareaccess.com"
+# ACCESS_AUD = "<Application Audience tag>"
+# ADMIN_EMAILS = "почта1,почта2"
 # Секреты задаются в Cloudflare, не здесь: BOT_TOKEN, ADMIN_TELEGRAM_ID, DESK_KEY
 
 [[d1_databases]]
