@@ -1,0 +1,265 @@
+// Логика Telegram-бота: доступ, черновики с одноразовым токеном, действия по задачам, вопросы.
+import { iso, ticketNo, STATUS_RU, getUser, activeUsers, getTicket, createTicket, applyAction, canRead, addEvent } from './db.mjs';
+import { detectLang, findPeople, findStation, parseDue, parsePriority, makeTitle, intentOf, TZ_OFFSET_H } from './nlu.mjs';
+
+const SESSION_TTL_MS = 30 * 60e3;
+
+export function fmt(isoStr) {
+  const d = new Date(new Date(isoStr).getTime() + TZ_OFFSET_H * 3600e3);
+  const p = n => String(n).padStart(2, '0');
+  return `${p(d.getUTCDate())}.${p(d.getUTCMonth() + 1)} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
+}
+const esc = s => String(s ?? '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
+const kb = rows => ({ inline_keyboard: rows.map(r => r.map(([text, data]) => ({ text, callback_data: data }))) });
+
+export async function tg(env, method, body) {
+  if (env.TG_FAKE) return env.TG_FAKE(method, body); // для тестов
+  const r = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  return r.json();
+}
+export async function send(env, chatId, text, markup, meta) {
+  let res;
+  try { res = await tg(env, 'sendMessage', { chat_id: chatId, text, parse_mode: 'HTML', disable_web_page_preview: true, ...(markup ? { reply_markup: markup } : {}) }); }
+  catch (e) { res = { ok: false, description: String(e) }; }
+  if (meta) {
+    await env.DB.prepare('INSERT INTO notifications(ticket_id,tg_id,kind,status,error,created_at) VALUES(?,?,?,?,?,?)')
+      .bind(meta.ticket_id ?? null, chatId, meta.kind, res?.ok ? 'sent' : 'failed', res?.ok ? null : String(res?.description || 'error').slice(0, 200), iso()).run();
+  }
+  return res;
+}
+
+export function ticketText(t) {
+  const od = t.status !== 'closed' && t.status !== 'review' && new Date(t.due_at).getTime() < Date.now();
+  return `🎫 <b>${ticketNo(t.id)}</b> · ${esc(t.title)}\nСтатус: ${STATUS_RU[t.status]}${od ? ' · ⚠️ просрочено' : ''}\nПриоритет: ${t.priority}\nИсполнитель: ${esc(t.assignee_name)} (${esc(t.assignee_department)})\nСрок: ${fmt(t.due_at)}${t.station ? `\nСтанция: ${esc(t.station)}` : ''}${t.block_reason && t.status === 'blocked' ? `\nБлокер: ${esc(t.block_reason)}` : ''}\nПостановщик: ${esc(t.author_name)}\n\nРезультат: ${esc(t.description)}`;
+}
+function ticketButtons(u, t) {
+  const b = [];
+  const mine = u.tg_id === t.assignee_id, boss = u.role === 'admin' || (u.role === 'manager' && (u.department === t.assignee_department || u.tg_id === t.author_id));
+  if (t.status === 'new' && (mine || boss)) b.push(['▶️ Взять', `t:${t.id}:take`]);
+  if (['in_progress', 'blocked'].includes(t.status) && (mine || boss)) b.push(['✅ На проверку', `t:${t.id}:review`]);
+  if (t.status === 'blocked' && (mine || boss)) b.push(['↩️ Снять блокер', `t:${t.id}:unblock`]);
+  if (t.status === 'review' && boss) { b.push(['✔️ Принять', `t:${t.id}:accept`]); b.push(['↩️ Вернуть', `t:${t.id}:return`]); }
+  return b.length ? kb([b]) : undefined;
+}
+
+async function getSession(env, tgId) {
+  const s = await env.DB.prepare('SELECT * FROM sessions WHERE tg_id=?').bind(tgId).first();
+  if (!s) return null;
+  if (Date.now() - new Date(s.updated_at).getTime() > SESSION_TTL_MS) { await clearSession(env, tgId); return null; }
+  return { ...s, payload: JSON.parse(s.payload) };
+}
+async function setSession(env, tgId, kind, payload, token = null) {
+  await env.DB.prepare('INSERT INTO sessions(tg_id,kind,payload,token,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(tg_id) DO UPDATE SET kind=excluded.kind,payload=excluded.payload,token=excluded.token,updated_at=excluded.updated_at')
+    .bind(tgId, kind, JSON.stringify(payload), token, iso()).run();
+}
+const clearSession = (env, tgId) => env.DB.prepare('DELETE FROM sessions WHERE tg_id=?').bind(tgId).run();
+const newToken = () => [...crypto.getRandomValues(new Uint8Array(6))].map(b => b.toString(16).padStart(2, '0')).join('');
+
+async function translateTitle(env, text) {
+  if (!env.AI) return null;
+  try {
+    const r = await Promise.race([
+      env.AI.run(env.AI_MODEL || '@cf/meta/llama-3.1-8b-instruct-fp8', { temperature: 0, max_tokens: 80, messages: [
+        { role: 'system', content: 'Переведи рабочее сообщение с узбекского на русский как короткое название задачи (до 10 слов). Без имён людей, без сроков. Только перевод, без пояснений.' },
+        { role: 'user', content: text }] }),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 12000))]);
+    const out = String(r?.response || '').trim().replace(/^["«]|["»]$/g, '');
+    return out && out.length < 160 ? out : null;
+  } catch { return null; }
+}
+
+function draftText(d, users) {
+  const a = users.find(u => u.tg_id === d.assignee_id);
+  return `📝 <b>Черновик задачи</b>\n${esc(d.title || '— без названия —')}\n\nИсполнитель: ${a ? esc(a.full_name) + ' (' + esc(a.department) + ')' : '❓ не выбран'}\nСрок: ${fmt(d.due_at)}${d.due_explicit ? '' : ' (по умолчанию)'}\nПриоритет: ${d.priority}${d.station ? '\nСтанция: ' + esc(d.station) : ''}\nРезультат: ${esc(d.description)}${d.lang !== 'ru' ? `\n\nОригинал: «${esc(d.source_text)}»` : ''}`;
+}
+async function showDraft(env, chatId, d, users, note) {
+  const token = newToken();
+  await setSession(env, chatId, 'draft', d, token);
+  const rows = d.assignee_id
+    ? [[['✅ Подтвердить', `c:${token}`], ['✖ Отменить', `x:${token}`]]]
+    : [...users.filter(u => u.role !== 'pending').slice(0, 8).map(u => [[`👤 ${u.full_name} · ${u.department}`, `a:${token}:${u.tg_id}`]]), [['✖ Отменить', `x:${token}`]]];
+  await send(env, chatId, (note ? note + '\n\n' : '') + draftText(d, users) + (d.assignee_id ? '\n\nПоправить: «Исполнитель …», «Срок завтра 12:00», «Приоритет P1».' : '\n\nКому поставить?'), kb(rows));
+}
+
+async function notifyAssignee(env, t, actorId) {
+  if (t.assignee_id !== actorId) await send(env, t.assignee_id, '🆕 Вам задача\n\n' + ticketText(t), kb([[['▶️ Взять', `t:${t.id}:take`]]]), { ticket_id: t.id, kind: 'assigned' });
+}
+async function notifyAfterAction(env, t, actor, action) {
+  if (action === 'review' && t.author_id !== actor.tg_id) await send(env, t.author_id, `📨 ${ticketNo(t.id)} на проверке\n\n` + ticketText(t), ticketButtons({ tg_id: t.author_id, role: 'manager', department: t.assignee_department }, t), { ticket_id: t.id, kind: 'review' });
+  if (action === 'block' && t.author_id !== actor.tg_id) await send(env, t.author_id, `⛔ ${ticketNo(t.id)}: блокер\n${esc(t.block_reason)}`, undefined, { ticket_id: t.id, kind: 'blocked' });
+  if (['accept', 'return'].includes(action) && t.assignee_id !== actor.tg_id) await send(env, t.assignee_id, `${action === 'accept' ? '✔️ Принято' : '↩️ Возвращено в работу'}: ${ticketNo(t.id)} ${esc(t.title)}`, undefined, { ticket_id: t.id, kind: action });
+}
+
+export async function overdueList(env, u) {
+  let sql = `SELECT t.*, a.full_name AS assignee_name, a.department AS assignee_department FROM tickets t JOIN users a ON a.tg_id=t.assignee_id WHERE t.status IN ('new','in_progress','blocked') AND t.due_at < ?`, args = [iso()];
+  if (u.role === 'manager') { sql += ' AND a.department=?'; args.push(u.department); }
+  if (u.role === 'employee') { sql += ' AND t.assignee_id=?'; args.push(u.tg_id); }
+  return (await env.DB.prepare(sql + ' ORDER BY t.due_at').bind(...args).all()).results || [];
+}
+
+async function handleText(env, u, chatId, text) {
+  const users = await activeUsers(env);
+  const sess = await getSession(env, chatId);
+  const draft = sess?.kind === 'draft' ? sess.payload : null;
+  const topic = sess?.kind === 'topic' ? sess.payload : null;
+  const it = intentOf(text, { draft, topic });
+
+  if (it.kind === 'draft_cancel') { await clearSession(env, chatId); return send(env, chatId, 'Отменил, ничего не записал.'); }
+  if (it.kind === 'draft_confirm') return send(env, chatId, 'Нажмите кнопку «✅ Подтвердить» под черновиком: так не будет случайных дублей.');
+  if (it.kind === 'draft_edit') {
+    const d = { ...draft };
+    if (it.field === 'assignee') {
+      const hits = findPeople(it.value, users);
+      if (!hits.length) return send(env, chatId, `Не нашёл «${esc(it.value)}» среди подтверждённых сотрудников. Черновик не менял. Напишите имя как в Telegram или выберите кнопкой.`);
+      d.assignee_id = hits[0].user.tg_id;
+    }
+    if (it.field === 'due') { const p = parseDue(it.value); d.due_at = p.due; d.due_explicit = true; }
+    if (it.field === 'priority') d.priority = it.value;
+    if (it.field === 'station') { const st = findStation('EnerGo ' + it.value.replace(/energo/i, ''), await stationIds(env)); if (st) d.station = st; }
+    if (it.field === 'title') d.title = it.value;
+    if (it.field === 'description') d.description = it.value;
+    return showDraft(env, chatId, d, users, 'Ок, поправил этот же черновик.');
+  }
+  if (it.kind === 'help') return send(env, chatId, helpText(u));
+  if (it.kind === 'my_tasks') {
+    const r = (await env.DB.prepare(`SELECT t.* FROM tickets t WHERE t.assignee_id=? AND t.status!='closed' ORDER BY t.due_at`).bind(u.tg_id).all()).results || [];
+    return send(env, chatId, r.length ? '📋 Ваши задачи:\n' + r.map(t => `${ticketNo(t.id)} · ${esc(t.title)} · ${STATUS_RU[t.status]} · до ${fmt(t.due_at)}`).join('\n') : 'Открытых задач нет 👍');
+  }
+  if (it.kind === 'overdue') {
+    const r = await overdueList(env, u);
+    await setSession(env, chatId, 'topic', { type: 'overdue', ids: r.map(t => t.id) });
+    return send(env, chatId, r.length ? `⚠️ Просрочено: ${r.length}\n` + r.map(t => `${ticketNo(t.id)} · ${esc(t.title)} · ${esc(t.assignee_name)} · срок был ${fmt(t.due_at)}`).join('\n') : 'Просрочек нет 👍');
+  }
+  if (it.kind === 'reminders_q') {
+    const ids = topic?.ids?.length ? topic.ids : (await overdueList(env, u)).map(t => t.id);
+    if (!ids.length) return send(env, chatId, 'Сейчас нет просроченных задач, напоминать было не о чем.');
+    await setSession(env, chatId, 'topic', { type: 'overdue', ids });
+    const lines = [];
+    for (const id of ids) {
+      const c = await env.DB.prepare(`SELECT SUM(status='sent') AS ok, SUM(status='failed') AS bad, MAX(created_at) AS last FROM notifications WHERE ticket_id=? AND kind IN ('reminder','overdue')`).bind(id).first();
+      lines.push(`${ticketNo(id)}: ${c?.ok || 0} отправлено${c?.bad ? `, ${c.bad} с ошибкой` : ''}${c?.last ? `, последнее ${fmt(c.last)}` : ''}`);
+    }
+    return send(env, chatId, `🔔 Напоминания по ${ids.length === 1 ? 'этой задаче' : 'этим ' + ids.length + ' задачам'}:\n${lines.join('\n')}\n\n«Отправлено» значит, что Telegram принял сообщение. Прочитал ли человек, Telegram не сообщает.`);
+  }
+  if (it.kind === 'report') return send(env, chatId, await reportText(env, u, false));
+  if (it.kind.startsWith('ticket_')) {
+    const t = await getTicket(env, it.id);
+    if (!t || !canRead(u, t)) return send(env, chatId, `Задача ${ticketNo(it.id)} не найдена или недоступна.`);
+    if (it.kind === 'ticket_show') return send(env, chatId, ticketText(t), ticketButtons(u, t));
+    if (it.kind === 'ticket_note') { await addEvent(env, t.id, u.tg_id, 'note', text); return send(env, chatId, `Записал в журнал ${ticketNo(t.id)}.`); }
+    const r = await applyAction(env, u, t.id, it.kind === 'ticket_block' ? 'block' : 'review', text);
+    if (!r.ok) { await addEvent(env, t.id, u.tg_id, 'note', text); return send(env, chatId, `${r.error}. Сообщение записал в журнал ${ticketNo(t.id)}.`); }
+    await notifyAfterAction(env, r.ticket, u, it.kind === 'ticket_block' ? 'block' : 'review');
+    return send(env, chatId, `${ticketNo(t.id)}: ${r.text}.\n\n` + ticketText(r.ticket));
+  }
+  // Создание задачи
+  const lang = detectLang(text);
+  const hits = findPeople(text, users);
+  const due = parseDue(text);
+  let title = makeTitle(text, hits);
+  if (lang !== 'ru') title = (await translateTitle(env, text)) || title;
+  if (!title || title.length < 3) return send(env, chatId, helpText(u));
+  const ambiguous = hits.length > 1 && hits[0].i === hits[1].i;
+  const d = {
+    title, description: 'Уточнит исполнитель: что считать готовым', priority: parsePriority(text), due_at: due.due, due_explicit: due.explicit,
+    station: findStation(text, await stationIds(env)), assignee_id: ambiguous || !hits.length ? null : hits[0].user.tg_id,
+    author_id: u.tg_id, source_text: text, lang,
+  };
+  const res = text.match(/(?:результат|нужно|нужен|чтобы)\s*[:\-]?\s*([^.]+)/i);
+  if (res && res[1].length > 5) d.description = res[1].trim();
+  return showDraft(env, chatId, d, users);
+}
+
+let stCache = null;
+async function stationIds(env) {
+  if (!stCache) stCache = ((await env.DB.prepare('SELECT id FROM stations').all()).results || []).map(r => r.id);
+  return stCache;
+}
+
+export function helpText(u) {
+  return `EnerGo Service Desk ✅\nРоль: ${u.role}, отдел: ${esc(u.department)}\n\nПишите обычным текстом по-русски или по-узбекски. Перед записью я покажу черновик.\n\nПримеры:\n• «Санжар, проверь зарядку на EnerGo 17 до завтра 18:00, срочно»\n• «По EG-0042 заменили кабель, тестовая зарядка прошла»\n• «По EG-0042 ждём запчасть»\n• «Мои задачи» · «Сводка по просрочкам» · «А ты напоминал?»`;
+}
+
+export async function reportText(env, u, weekly) {
+  const scoped = u.role === 'manager';
+  const base = ` FROM tickets t JOIN users a ON a.tg_id=t.assignee_id WHERE 1=1${scoped ? ' AND a.department=?' : ''}`;
+  const q = (sql, ...extra) => env.DB.prepare(sql).bind(...(scoped ? [u.department] : []), ...extra);
+  const counts = {};
+  for (const r of ((await q('SELECT t.status AS s, COUNT(*) AS n' + base + ' GROUP BY t.status').all()).results || [])) counts[r.s] = r.n;
+  const overdue = (await q("SELECT COUNT(*) AS n" + base + " AND t.status IN ('new','in_progress','blocked') AND t.due_at<?", iso()).first())?.n || 0;
+  const week = (await q("SELECT COUNT(*) AS n" + base + " AND t.status='closed' AND t.closed_at>=?", iso(Date.now() - 7 * 864e5)).first())?.n || 0;
+  const bl = (await q("SELECT t.id,t.title" + base + " AND t.status='blocked' ORDER BY t.due_at LIMIT 10").all()).results || [];
+  const open = (counts.new || 0) + (counts.in_progress || 0) + (counts.blocked || 0) + (counts.review || 0);
+  return `📊 EnerGo · ${weekly ? 'Неделя' : 'Отчёт'}${scoped ? '\nОтдел: ' + esc(u.department) : ''}\n\nОткрытые: ${open}\nВ работе: ${counts.in_progress || 0}\nБлокеры: ${counts.blocked || 0}\nНа проверке: ${counts.review || 0}\nПросрочено: ${overdue}\nЗакрыто за 7 дней: ${week}${bl.length ? '\n\nБлокеры:\n' + bl.map(x => `${ticketNo(x.id)} ${esc(x.title)}`).join('\n') : ''}`;
+}
+
+async function handleCallback(env, u, cq) {
+  const chatId = cq.message?.chat?.id ?? u.tg_id, data = cq.data || '';
+  const ack = text => tg(env, 'answerCallbackQuery', { callback_query_id: cq.id, ...(text ? { text } : {}) });
+  const dropButtons = () => cq.message && tg(env, 'editMessageReplyMarkup', { chat_id: chatId, message_id: cq.message.message_id, reply_markup: { inline_keyboard: [] } }).catch(() => {});
+  let m = data.match(/^([cxa]):([0-9a-f]{12})(?::(\d+))?$/);
+  if (m) {
+    const sess = await getSession(env, chatId);
+    if (!sess || sess.kind !== 'draft' || sess.token !== m[2]) { await dropButtons(); return ack('Этот черновик уже неактуален'); }
+    if (m[1] === 'x') { await clearSession(env, chatId); await dropButtons(); await ack(); return send(env, chatId, 'Отменил, ничего не записал.'); }
+    if (m[1] === 'a') { await dropButtons(); await ack(); const users = await activeUsers(env); return showDraft(env, chatId, { ...sess.payload, assignee_id: +m[3] }, users, 'Ок, исполнитель выбран.'); }
+    const d = sess.payload;
+    if (!d.assignee_id) return ack('Сначала выберите исполнителя');
+    // Одноразовый токен: удаляем сессию до записи, повторное нажатие не создаст дубль.
+    const del = await env.DB.prepare('DELETE FROM sessions WHERE tg_id=? AND token=?').bind(chatId, m[2]).run();
+    if (!del.meta.changes) return ack('Уже подтверждено');
+    const id = await createTicket(env, { ...d, source_lang: d.lang, source_text: d.lang !== 'ru' || d.source_text ? d.source_text : null });
+    const t = await getTicket(env, id);
+    await dropButtons(); await ack('Создано');
+    await notifyAssignee(env, t, u.tg_id);
+    return send(env, chatId, `✅ Создал ${ticketNo(id)}.\n\n` + ticketText(t), ticketButtons(u, t));
+  }
+  m = data.match(/^t:(\d+):(\w+)$/);
+  if (m) {
+    if (m[2] === 'block') { await ack(); return send(env, chatId, `Напишите причину: «По ${ticketNo(+m[1])} ждём …»`); }
+    const r = await applyAction(env, u, +m[1], m[2]);
+    if (!r.ok) return ack(r.error);
+    await dropButtons(); await ack('Готово');
+    await notifyAfterAction(env, r.ticket, u, m[2]);
+    return send(env, chatId, `${ticketNo(r.ticket.id)}: ${r.text}.\n\n` + ticketText(r.ticket), ticketButtons(u, r.ticket));
+  }
+  m = data.match(/^ap:(\d+)$/);
+  if (m && u.role === 'admin') {
+    await env.DB.prepare("UPDATE users SET role='employee' WHERE tg_id=? AND role='pending'").bind(+m[1]).run();
+    await dropButtons(); await ack('Подтверждён');
+    await send(env, +m[1], '✅ Доступ открыт. ' + helpText(await getUser(env, +m[1])));
+    return send(env, chatId, 'Сотрудник подтверждён. Роль и отдел можно поменять в админке.');
+  }
+  return ack();
+}
+
+export async function handleUpdate(env, upd) {
+  const seen = await env.DB.prepare('INSERT OR IGNORE INTO processed_updates(update_id,created_at) VALUES(?,?)').bind(upd.update_id, iso()).run();
+  if (!seen.meta.changes) return; // дубль от Telegram
+  const from = upd.message?.from || upd.callback_query?.from;
+  if (!from || from.is_bot) return;
+  const chatType = upd.message?.chat?.type || upd.callback_query?.message?.chat?.type;
+  if (chatType && chatType !== 'private') return; // в группах бот только пишет отчёты
+  let u = await getUser(env, from.id);
+  if (!u) {
+    const isAdmin = String(env.ADMIN_TELEGRAM_ID || '').split(',').map(s => s.trim()).includes(String(from.id));
+    const name = [from.first_name, from.last_name].filter(Boolean).join(' ') || from.username || String(from.id);
+    await env.DB.prepare('INSERT OR IGNORE INTO users(tg_id,full_name,username,role,department,created_at) VALUES(?,?,?,?,?,?)')
+      .bind(from.id, name, from.username || null, isAdmin ? 'admin' : 'pending', isAdmin ? 'Руководство' : 'Общее', iso()).run();
+    u = await getUser(env, from.id);
+    if (!isAdmin) {
+      const admins = (await env.DB.prepare("SELECT tg_id FROM users WHERE role='admin'").all()).results || [];
+      for (const a of admins) await send(env, a.tg_id, `👤 Новый человек просит доступ: ${esc(name)}${from.username ? ' @' + esc(from.username) : ''}`, kb([[['✅ Подтвердить', `ap:${from.id}`]]]));
+      return send(env, from.id, 'Здравствуйте! Запрос на доступ отправлен руководителю. Как только подтвердят, я напишу.');
+    }
+  }
+  if (u.role === 'pending') return send(env, from.id, 'Доступ ещё не подтверждён. Я напишу, когда руководитель подтвердит.');
+  if (upd.callback_query) return handleCallback(env, u, upd.callback_query);
+  const text = (upd.message?.text || upd.message?.caption || '').trim();
+  if (!text) return send(env, from.id, 'Пришлите текст. Фото добавляйте с подписью «По EG-0042 …».');
+  if (/^\/(start|help)/.test(text)) return send(env, from.id, helpText(u));
+  if (/^\/id/.test(text)) return send(env, from.id, `Ваш Telegram ID: ${from.id}`);
+  if (/^\/tasks/.test(text)) return handleText(env, u, from.id, 'мои задачи');
+  if (/^\/cancel/.test(text)) { await clearSession(env, from.id); return send(env, from.id, 'Сбросил черновик.'); }
+  return handleText(env, u, from.id, text);
+}

@@ -1,0 +1,24 @@
+# Тестовый Worker. Рабочий бот @EnerGoAi (другой аккаунт Cloudflare) не трогаем.
+name = "energo-service-desk-test"
+main = "src/worker.mjs"
+compatibility_date = "2026-11-24"
+workers_dev = true
+keep_vars = true
+
+rules = [{ type = "Text", globs = ["**/*.html"], fallthrough = true }]
+
+[vars]
+AI_MODEL = "@cf/meta/llama-3.1-8b-instruct-fp8"
+# ADMIN_EMAILS = "почта1,почта2"   # для входа через Cloudflare Access
+# Секреты задаются в Cloudflare, не здесь: BOT_TOKEN, ADMIN_TELEGRAM_ID, DESK_KEY
+
+[[d1_databases]]
+binding = "DB"
+database_name = "energo-service-desk-test"
+database_id = "REPLACE_AFTER_CREATE"
+
+[ai]
+binding = "AI"
+
+[triggers]
+crons = ["0 * * * *", "0 13 * * *", "10 4 * * MON"]

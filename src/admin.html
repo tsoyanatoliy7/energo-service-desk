@@ -1,0 +1,164 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>EnerGo Service Desk</title><link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600;700&display=swap" rel="stylesheet"><style>
+/* VOICE work: внутренняя админка сервиса
+   IDEA диспетчерская доска EnerGo: задачи движутся по колонкам статусов v6
+   PICTURE сама доска задач на первом экране + живой чат бота во вкладке «Бот»
+   COLOUR бумага #FAFCF0, чернила #131214, зелёный EnerGo #02D866, небесный #98DAF7, красный для просрочки
+   TYPE Inter Tight по брендбуку
+   LAYOUT ноутбук: шапка с вкладками, строка цифр, 5 колонок доски; телефон: колонки листаются вбок */
+:root{color-scheme:light dark;--bg:light-dark(#FAFCF0,#131214);--ink:light-dark(#131214,#FAFCF0);--mut:light-dark(#5d6158,#a7ab9f);--card:light-dark(#ffffff,#1d1c1f);--line:light-dark(#dfe3d2,#2f2e33);--green:#02D866;--gdark:light-dark(#00873f,#02D866);--sky:#98DAF7;--skyt:light-dark(#e3f4fc,#1b3340);--red:light-dark(#d4321c,#ff6b55);--redt:light-dark(#fde8e4,#3a1c17);--amb:light-dark(#b26a00,#f5b452);--ambt:light-dark(#fff1d6,#3a2c12)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 'Inter Tight',system-ui,sans-serif;overflow-x:clip;margin:0}
+.pad{padding-left:max(4vw,16px,env(safe-area-inset-left,0px));padding-right:max(4vw,16px,env(safe-area-inset-right,0px))}
+.demo{background:var(--ink);color:var(--bg);font-size:13px;padding-block:7px;display:flex;gap:10px 18px;flex-wrap:wrap;align-items:center}
+.demo b{color:var(--green)}
+.demo select{font:inherit;background:transparent;color:inherit;border:1px solid #555;border-radius:6px;padding:2px 6px}
+header{display:flex;align-items:center;gap:20px;flex-wrap:wrap;padding-block:14px;border-bottom:1px solid var(--line)}
+.logo{font-weight:700;font-size:22px;letter-spacing:-.02em;display:flex;align-items:center;gap:8px}
+.logo i{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:8px;background:var(--green);color:#131214;font-style:normal;font-size:16px}
+.logo span{font-weight:500;color:var(--mut);font-size:15px}
+nav{display:flex;gap:4px;flex-wrap:wrap;margin-left:auto}
+nav button{font:inherit;border:0;background:none;color:var(--mut);padding:8px 12px;border-radius:8px;cursor:pointer;min-height:40px}
+nav button.on{background:var(--ink);color:var(--bg)}
+nav button:hover:not(.on){background:var(--line);color:var(--ink)}
+main{padding-block:22px 48px;max-width:1400px;margin:0 auto}
+h1{font-size:clamp(26px,3.4vw,38px);line-height:1.08;letter-spacing:-.02em;margin:0 0 4px;font-weight:700}
+.sub{color:var(--mut);margin:0 0 18px}
+.top{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap;margin-bottom:16px}
+.btn{font:inherit;font-weight:600;border:1px solid var(--ink);background:var(--card);color:var(--ink);border-radius:10px;padding:9px 14px;cursor:pointer;min-height:42px}
+.btn.g{background:var(--green);border-color:var(--green);color:#131214}
+.btn.s{min-height:34px;padding:5px 10px;font-size:13px}
+.btn:hover{filter:brightness(.96)}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:18px}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.kpi b{display:block;font-size:30px;line-height:1.1;letter-spacing:-.02em}
+.kpi span{color:var(--mut);font-size:13px}
+.kpi.r b{color:var(--red)}
+.filters{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.filters select,.filters input,.f input,.f select,.f textarea{font:16px 'Inter Tight',sans-serif;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:8px 10px}
+.board{display:grid;grid-template-columns:repeat(5,minmax(230px,1fr));gap:12px;overflow-x:auto;padding-bottom:8px;scroll-snap-type:x mandatory}
+.col{background:light-dark(#f0f3e4,#1a191c);border-radius:14px;padding:10px;scroll-snap-align:start;min-height:200px}
+.col h3{margin:2px 4px 10px;font-size:14px;display:flex;justify-content:space-between}
+.col h3 em{font-style:normal;color:var(--mut);font-weight:500}
+.tk{background:var(--card);border:1px solid var(--line);border-radius:11px;padding:10px 12px;margin-bottom:8px;cursor:pointer;display:block;width:100%;text-align:left;font:inherit;color:inherit}
+.tk:hover{border-color:var(--ink)}
+.tk.od{border-left:4px solid var(--red)}
+.tk .no{font-size:12px;color:var(--mut);display:flex;justify-content:space-between;gap:6px}
+.tk .t{font-weight:600;margin:3px 0 7px;line-height:1.3}
+.tags{display:flex;gap:5px;flex-wrap:wrap;font-size:12px}
+.tag{padding:2px 7px;border-radius:6px;background:var(--line);white-space:nowrap}
+.tag.P1{background:var(--redt);color:var(--red)}.tag.P2{background:var(--ambt);color:var(--amb)}.tag.P3{background:var(--skyt)}
+.tag.st{background:light-dark(#dcfbe9,#123826);color:var(--gdark)}
+.tag.od{background:var(--red);color:#fff}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;background:var(--card);border-radius:12px;overflow:hidden}
+th,td{padding:9px 12px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+th{font-size:13px;color:var(--mut);font-weight:500}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+.grid2{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:16px}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+.panel h2{font-size:18px;margin:0 0 10px;letter-spacing:-.01em}
+.bar{display:grid;grid-template-columns:110px minmax(0,1fr) 44px;gap:10px;align-items:center;margin:8px 0;font-size:14px}
+.bar div{height:18px;border-radius:5px;background:var(--line);overflow:hidden;display:flex}
+.bar i{display:block;height:100%}
+.tgmsg{background:var(--skyt);border-radius:12px;padding:12px 14px;white-space:pre-wrap;font-size:14px}
+dialog{border:0;border-radius:16px;padding:0;width:min(620px,94vw);background:var(--card);color:var(--ink)}
+dialog::backdrop{background:#0008}
+.dh{padding:16px 18px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;gap:10px}
+.db{padding:16px 18px;max-height:65vh;overflow:auto}
+.db dl{display:grid;grid-template-columns:120px minmax(0,1fr);gap:6px 12px;margin:0 0 14px}
+.db dt{color:var(--mut)}.db dd{margin:0}
+.log{border-left:2px solid var(--line);padding-left:12px;font-size:14px}
+.log p{margin:0 0 8px}.log small{color:var(--mut)}
+.orig{background:var(--skyt);border-radius:10px;padding:10px 12px;font-size:14px;margin-bottom:14px}
+.acts{display:flex;gap:8px;flex-wrap:wrap;padding:14px 18px;border-top:1px solid var(--line)}
+.f{display:grid;gap:10px}.f label{display:grid;gap:4px;font-size:13px;color:var(--mut)}
+.chatwrap{display:grid;grid-template-columns:minmax(0,380px) minmax(0,1fr);gap:24px;align-items:start}
+.phone{background:light-dark(#dfeef5,#0e1a20);border-radius:26px;border:8px solid var(--ink);height:600px;display:flex;flex-direction:column;overflow:hidden}
+.ph{background:var(--card);padding:10px 14px;font-weight:600;display:flex;gap:10px;align-items:center;border-bottom:1px solid var(--line)}
+.ph small{display:block;font-weight:400;color:var(--mut);font-size:12px}
+.msgs{flex:1;overflow:auto;padding:12px;display:flex;flex-direction:column;gap:8px}
+.m{max-width:86%;padding:8px 11px;border-radius:12px;font-size:14px;white-space:pre-wrap;background:var(--card)}
+.m.me{align-self:flex-end;background:light-dark(#d9fbe6,#16402a)}
+.m .kb{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+.m .kb button{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:8px;padding:5px 9px;cursor:pointer}
+.inp{display:flex;gap:6px;padding:8px;background:var(--card)}
+.inp input{flex:1;font:16px 'Inter Tight',sans-serif;border:1px solid var(--line);border-radius:18px;padding:8px 12px;background:var(--bg);color:var(--ink)}
+.chips{display:flex;flex-direction:column;gap:8px}
+.chips button{font:inherit;text-align:left;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;padding:10px 12px;cursor:pointer}
+.chips button:hover{border-color:var(--ink)}
+.note{font-size:13px;color:var(--mut)}
+@media(max-width:820px){.grid2,.chatwrap{grid-template-columns:minmax(0,1fr)}.board{grid-template-columns:repeat(5,minmax(78vw,1fr))}nav{margin-left:0}}
+@media(max-width:600px){th,td{padding:7px 6px;font-size:13px}.phone{height:520px}}
+</style></head><body>
+<header class="pad"><div class="logo"><i>⚡</i>energo <span>Service Desk</span></div>
+<nav id="nav"><button data-p="tasks" class="on">Задачи</button><button data-p="stations">Станции</button><button data-p="people">Люди</button><button data-p="reports">Отчёты</button></nav></header>
+<main class="pad" id="main"><p class="note">Загрузка…</p></main>
+<dialog id="dlg"></dialog>
+<script>
+{
+const H=36e5,ST={new:'Новая',in_progress:'В работе',blocked:'Блокер',review:'На проверке',closed:'Закрыта'},COLS=['new','in_progress','blocked','review','closed'];
+const RR={admin:'Админ',manager:'Руководитель',employee:'Сотрудник',pending:'Ждёт подтверждения'};
+const ACT={new:[['take','Взять в работу']],in_progress:[['review','На проверку'],['block','Блокер']],blocked:[['unblock','Снять блокер'],['review','На проверку']],review:[['accept','Принять и закрыть'],['return','Вернуть в работу']],closed:[]};
+let S=null,page='tasks',fs={who:'',q:''};
+const M=document.getElementById('main'),D=document.getElementById('dlg');
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+const no=id=>'EG-'+String(id).padStart(4,'0');
+const ms=s=>new Date(s).getTime();
+const fmt=s=>{const d=new Date(ms(s)+5*H);const p=n=>String(n).padStart(2,'0');return p(d.getUTCDate())+'.'+p(d.getUTCMonth()+1)+' '+p(d.getUTCHours())+':'+p(d.getUTCMinutes())};
+const od=t=>t.status!=='closed'&&t.status!=='review'&&ms(t.due_at)<Date.now();
+const left=t=>{const x=(ms(t.due_at)-Date.now())/H;return x<0?'просрочено на '+Math.ceil(-x)+' ч':x<24?'осталось '+Math.floor(x)+' ч':'до '+fmt(t.due_at)};
+let key='';try{key=localStorage.getItem('deskKey')||''}catch(e){}
+async function api(path,opt={}){const r=await fetch('/desk/api/'+path,{...opt,headers:{'content-type':'application/json',...(key?{'x-desk-key':key}:{})}});if(r.status===401){login();throw new Error('auth')}const j=await r.json();if(!r.ok)throw new Error(j.error||'Ошибка');return j}
+function login(){M.innerHTML=`<form id="lf" class="panel f" style="max-width:420px"><h2>Вход в админку</h2><label>Ключ доступа<input id="lk" type="password" autocomplete="current-password" required></label><button class="btn g">Войти</button><p class="note">Ключ выдаёт Анатолий. В рабочей версии вход будет по почте через Cloudflare Access.</p></form>`;document.getElementById('lf').onsubmit=e=>{e.preventDefault();key=document.getElementById('lk').value;try{localStorage.setItem('deskKey',key)}catch(e){}load()}}
+async function load(){try{S=await api('state');render()}catch(e){if(e.message!=='auth')M.innerHTML='<p class="note">Не удалось загрузить: '+esc(e.message)+'</p>'}}
+const person=id=>S.people.find(p=>p.tg_id===id)||{full_name:'?',department:''};
+function card(t){return `<button class="tk${od(t)?' od':''}" data-t="${t.id}"><div class="no"><span>${no(t.id)}</span><span>${esc(left(t))}</span></div><div class="t">${esc(t.title)}</div><div class="tags"><span class="tag ${t.priority}">${t.priority}</span>${t.station?`<span class="tag st">${esc(t.station)}</span>`:''}<span class="tag">${esc(t.assignee_name)}</span></div></button>`}
+function tasks(){const L=S.tasks.filter(t=>(!fs.who||t.assignee_id==fs.who)&&(!fs.q||(t.title+' '+(t.station||'')+' '+no(t.id)).toLowerCase().includes(fs.q.toLowerCase())));
+ const open=L.filter(t=>t.status!=='closed'),o=L.filter(od);
+ M.innerHTML=`<div class="top"><div><h1>${open.length} открытых задач, ${o.length} просрочено</h1><p class="sub">Обновлено ${fmt(S.now)} · <a href="#" id="rl">обновить</a></p></div><button class="btn g" id="new">+ Новая задача</button></div>
+ <div class="kpis"><div class="kpi"><b>${L.filter(t=>t.status==='in_progress').length}</b><span>в работе</span></div><div class="kpi r"><b>${o.length}</b><span>просрочено</span></div><div class="kpi"><b>${L.filter(t=>t.status==='blocked').length}</b><span>блокеры</span></div><div class="kpi"><b>${L.filter(t=>t.status==='review').length}</b><span>ждут проверки</span></div><div class="kpi"><b>${L.filter(t=>t.status==='closed').length}</b><span>закрыто за 7 дней</span></div></div>
+ <div class="filters"><input id="q" placeholder="EG-0042, станция или слово" value="${esc(fs.q)}"><select id="who"><option value="">Все исполнители</option>${S.people.filter(p=>p.role!=='pending').map(p=>`<option value="${p.tg_id}"${fs.who==p.tg_id?' selected':''}>${esc(p.full_name)} · ${esc(p.department)}</option>`).join('')}</select></div>
+ <div class="board">${COLS.map(c=>{const a=L.filter(t=>t.status===c);return `<div class="col"><h3>${ST[c]} <em>${a.length}</em></h3>${a.map(card).join('')||'<p class="note" style="margin:4px">Пусто</p>'}</div>`}).join('')}</div>`;
+ M.querySelectorAll('.tk').forEach(b=>b.onclick=()=>openT(+b.dataset.t));
+ document.getElementById('new').onclick=newT;document.getElementById('rl').onclick=e=>{e.preventDefault();load()};
+ const q=document.getElementById('q');q.oninput=()=>{fs.q=q.value;tasks();const n=document.getElementById('q');n.focus();n.setSelectionRange(n.value.length,n.value.length)};
+ document.getElementById('who').onchange=e=>{fs.who=e.target.value;tasks()}}
+const EV={created:'создал(а) задачу',take:'взял(а) в работу',review:'отправил(а) на проверку',block:'блокер',unblock:'снял(а) блокер',accept:'принял(а) и закрыл(а)',return:'вернул(а) в работу',note:'написал(а)'};
+async function openT(id){const d=await api('tasks/'+id);const t=d.task;
+ D.innerHTML=`<div class="dh"><div><div class="note">${no(t.id)} · ${ST[t.status]}</div><h2 style="margin:2px 0 0;font-size:20px">${esc(t.title)}</h2></div><button class="btn s" id="x">Закрыть</button></div><div class="db">
+ ${d.source&&d.source.source_lang!=='ru'?`<div class="orig"><b>Оригинал:</b><br>${esc(d.source.source_text)}</div>`:''}
+ <dl><dt>Результат</dt><dd>${esc(t.description)}</dd><dt>Исполнитель</dt><dd>${esc(t.assignee_name)} · ${esc(t.assignee_department)}</dd><dt>Постановщик</dt><dd>${esc(t.author_name)}</dd><dt>Приоритет</dt><dd>${t.priority}</dd><dt>Срок</dt><dd>${fmt(t.due_at)}${od(t)?' <span class="tag od">просрочено</span>':''}</dd>${t.station?`<dt>Станция</dt><dd>${esc(t.station)}</dd>`:''}${t.block_reason&&t.status==='blocked'?`<dt>Блокер</dt><dd>${esc(t.block_reason)}</dd>`:''}<dt>Уведомления</dt><dd>${d.notifications.length?d.notifications.map(n=>`${esc(n.kind)}: ${n.status==='sent'?'принято Telegram':'ошибка'} ${fmt(n.created_at)}`).join('<br>'):'нет'}</dd></dl>
+ <b>Журнал</b><div class="log" style="margin-top:8px">${d.events.map(e=>`<p>${esc(e.full_name||'?')} ${esc(EV[e.event_type]||e.event_type)}${e.detail&&e.event_type!=='created'?': '+esc(e.detail):''}<br><small>${fmt(e.created_at)}</small></p>`).join('')}</div></div>
+ <div class="acts">${ACT[t.status].map((a,i)=>`<button class="btn${i?'':' g'}" data-a="${a[0]}">${a[1]}</button>`).join('')||'<span class="note">Действий нет</span>'}</div>`;
+ D.showModal();D.querySelector('#x').onclick=()=>D.close();
+ D.querySelectorAll('[data-a]').forEach(b=>b.onclick=async()=>{let detail='';if(b.dataset.a==='block'){detail=(document.getElementById('br')||{}).value||'';if(!detail){b.insertAdjacentHTML('beforebegin','<input id="br" placeholder="Причина блокера" style="font:16px inherit;flex:1;padding:8px;border:1px solid var(--line);border-radius:9px">');return}}try{await api('tasks/'+id+'/action',{method:'POST',body:JSON.stringify({action:b.dataset.a,detail})});D.close();load()}catch(e){b.insertAdjacentHTML('afterend','<span class="note">'+esc(e.message)+'</span>')}})}
+function newT(){const tom=new Date(Date.now()+5*H+24*H);const dv=tom.toISOString().slice(0,10)+'T18:00';
+ D.innerHTML=`<form class="f" id="nf"><div class="dh"><h2 style="margin:0;font-size:20px">Новая задача</h2><button type="button" class="btn s" id="x">Отмена</button></div><div class="db f">
+ <label>Что сделать<input id="nt" required maxlength="200"></label><label>Результат (как поймём, что готово)<input id="nr" required maxlength="1000"></label>
+ <label>Исполнитель<select id="na" required>${S.people.filter(p=>p.role!=='pending').map(p=>`<option value="${p.tg_id}">${esc(p.full_name)} · ${esc(p.department)}</option>`).join('')}</select></label>
+ <label>Станция (необязательно)<select id="ns"><option value="">Без станции</option>${S.stations.map(s=>`<option>${esc(s.id)}</option>`).join('')}</select></label>
+ <label>Приоритет<select id="np"><option>P1</option><option selected>P2</option><option>P3</option></select></label><label>Срок (Ташкент)<input id="nd" type="datetime-local" value="${dv}" required></label><p class="note" id="ne"></p></div>
+ <div class="acts"><button class="btn g">Создать и уведомить в Telegram</button></div></form>`;D.showModal();
+ D.querySelector('#x').onclick=()=>D.close();
+ D.querySelector('#nf').onsubmit=async e=>{e.preventDefault();const g=i=>D.querySelector(i).value;const due=new Date(g('#nd')+':00+05:00').toISOString();
+  try{await api('tasks',{method:'POST',body:JSON.stringify({title:g('#nt'),description:g('#nr'),assignee_id:+g('#na'),station:g('#ns'),priority:g('#np'),due_at:due})});D.close();load()}catch(er){D.querySelector('#ne').textContent=er.message}}}
+function stations(){const cnt=s=>S.tasks.filter(t=>t.station===s&&t.status!=='closed').length;let q='';
+ const draw=()=>{document.getElementById('tb').innerHTML=S.stations.filter(l=>l.id.toLowerCase().includes(q.toLowerCase())).map(l=>`<tr><td>${esc(l.id)}</td><td class="num">${l.devices??''}</td><td class="num">${l.power_kw??''}</td><td class="num">${cnt(l.id)?`<b style="color:var(--red)">${cnt(l.id)}</b>`:'0'}</td></tr>`).join('')};
+ M.innerHTML=`<div class="top"><div><h1>${S.stations.length} локаций</h1><p class="sub">Справочник из листа ЛОКАЦИИ мастер-таблицы (срез 01.12.2026). Синхронизация с таблицей — следующий шаг.</p></div><div class="filters"><input id="sq" placeholder="Найти: EnerGo 17"></div></div>
+ <div class="scroll"><table><thead><tr><th>Локация</th><th class="num">Устройств</th><th class="num">кВт</th><th class="num">Открыто задач</th></tr></thead><tbody id="tb"></tbody></table></div>`;draw();document.getElementById('sq').oninput=e=>{q=e.target.value;draw()}}
+function people(){
+ M.innerHTML=`<div class="top"><div><h1>${S.people.filter(p=>p.role!=='pending').length} человек в боте, ${S.people.filter(p=>p.role==='pending').length} ждёт подтверждения</h1><p class="sub">Человек пишет боту /start и появляется здесь. «Другие имена» — как его называют в сообщениях, через запятую (например: Sanjar, Саша).</p></div></div>
+ <div class="scroll"><table><thead><tr><th>Имя</th><th>Роль</th><th>Отдел</th><th>Другие имена</th><th></th></tr></thead><tbody>${S.people.map(p=>`<tr data-id="${p.tg_id}"><td>${esc(p.full_name)}${p.username?' <span class="note">@'+esc(p.username)+'</span>':''}</td><td><select class="pr">${Object.keys(RR).map(r=>`<option value="${r}"${p.role===r?' selected':''}>${RR[r]}</option>`).join('')}</select></td><td><input class="pd" value="${esc(p.department)}" style="width:140px"></td><td><input class="pa" value="${esc(p.aliases||'')}" style="width:160px"></td><td><button class="btn s ${p.role==='pending'?'g':''}">${p.role==='pending'?'Подтвердить':'Сохранить'}</button></td></tr>`).join('')}</tbody></table></div>`;
+ M.querySelectorAll('tbody tr').forEach(tr=>{const b=tr.querySelector('button');b.onclick=async()=>{const pend=b.textContent==='Подтвердить';let role=tr.querySelector('.pr').value;if(pend&&role==='pending')role='employee';await api('people/'+tr.dataset.id,{method:'POST',body:JSON.stringify({role,department:tr.querySelector('.pd').value,aliases:tr.querySelector('.pa').value,notify:pend})});load()}})}
+function reports(){const deps=[...new Set(S.tasks.map(t=>t.assignee_department))].map(d=>{const a=S.tasks.filter(t=>t.assignee_department===d);return{d,op:a.filter(t=>t.status!=='closed').length,o:a.filter(od).length}}).filter(x=>x.op);const mx=Math.max(1,...deps.map(x=>x.op));const o=S.tasks.filter(od);
+ M.innerHTML=`<div class="top"><div><h1>Просрочено ${o.length} из ${S.tasks.filter(t=>t.status!=='closed').length} открытых</h1><p class="sub">Красным — просроченные. Отчёт в Telegram приходит руководителям в 18:00, недельный — в понедельник в 09:10.</p></div></div>
+ <div class="grid2"><div class="panel"><h2>Открытые по отделам</h2>${deps.map(x=>`<div class="bar"><span>${esc(x.d)}</span><div><i style="width:${x.o/mx*100}%;background:var(--red)"></i><i style="width:${(x.op-x.o)/mx*100}%;background:var(--green)"></i></div><b class="num">${x.op}</b></div>`).join('')||'<p class="note">Открытых задач нет</p>'}</div>
+ <div class="panel"><h2>Просрочено сейчас</h2>${o.map(t=>`<p style="margin:6px 0">${no(t.id)} · ${esc(t.title)} <span class="note">· ${esc(t.assignee_name)}, ${esc(left(t))}</span></p>`).join('')||'<p class="note">Просрочек нет</p>'}</div></div>`}
+const P={tasks,stations,people,reports};
+function render(){if(!S)return;document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.p===page));P[page]()}
+document.querySelectorAll('#nav button').forEach(b=>b.onclick=()=>{page=b.dataset.p;render()});
+load();setInterval(()=>{if(!D.open&&page==='tasks')load()},60000);
+}
+</script>
+</body></html>
