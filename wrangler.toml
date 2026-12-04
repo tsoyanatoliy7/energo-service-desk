@@ -25,3 +25,22 @@ binding = "AI"
 
 [triggers]
 crons = ["0 * * * *", "0 13 * * *", "10 4 * * MON"]
+
+# Боевой Worker (решение Анатолия 04.12.2026): npx wrangler deploy --env production
+[env.production]
+name = "energo-service-desk"
+workers_dev = true
+
+[env.production.vars]
+AI_MODEL = "@cf/meta/llama-3.1-8b-instruct-fp8"
+
+[[env.production.d1_databases]]
+binding = "DB"
+database_name = "energo-service-desk"
+database_id = "23ca708d-fa24-4c32-bca4-fee525461626"
+
+[env.production.ai]
+binding = "AI"
+
+[env.production.triggers]
+crons = ["0 * * * *", "0 13 * * *", "10 4 * * MON"]
