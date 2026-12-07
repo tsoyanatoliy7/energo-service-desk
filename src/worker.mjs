@@ -8,7 +8,7 @@ import { scheduled } from './cron.mjs';
 import { startLogin, pollLogin, logout, siteLogin } from './tglogin.mjs';
 import ADMIN_HTML from './admin.html';
 
-export const VERSION = 'v8.7';
+export const VERSION = 'v8.8';
 
 export async function webhookSecret(env) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(env.BOT_TOKEN) + ':energo-service-desk'));
