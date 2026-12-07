@@ -1,0 +1,27 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { makeEnv } from './fake.mjs';
+import { ensureSchema, resetSchemaFlag } from '../src/db.mjs';
+import { handleUpdate, send, fmt } from '../src/bot.mjs';
+import { runJobs, JOBS_SCHEMA } from '../src/jobs.mjs';
+
+const G = -100555;
+test('Поручение remind: задачи созданы, в группу напоминание с отметкой и кнопками; кнопка «Взять» в группе работает', async () => {
+  resetSchemaFlag();
+  const { env, sent } = makeEnv(); env.BOT_USERNAME = 'EnerGosdbot';
+  await ensureSchema(env); await env.DB.prepare(JOBS_SCHEMA).run();
+  await env.DB.prepare("INSERT INTO users(tg_id,full_name,role,department,created_at) VALUES(1,'Анатолий','admin','Руководство',?)").bind(new Date().toISOString()).run();
+  const due = new Date(Date.now() + 864e5).toISOString();
+  await env.DB.prepare('INSERT INTO bot_jobs(kind,payload,created_at) VALUES(?,?,?)').bind('remind', JSON.stringify({ chat_id: G, tg_id: 50, name: 'Озод', author_id: 1, intro: 'напоминание по задачам развития', tasks: [{ title: 'Реестр договоров', due_at: due }, { title: 'Статус локаций', due_at: due, note: 'не начата' }] }), new Date().toISOString()).run();
+  assert.equal(await runJobs(env, { send, fmt }), 1);
+  assert.equal(await runJobs(env, { send, fmt }), 0, 'второй раз не выполняет');
+  const m = sent.filter(s => s.method === 'sendMessage' && s.chat_id === G).at(-1);
+  assert.match(m.text, /tg:\/\/user\?id=50">Озод<\/a>/);
+  assert.match(m.text, /EG-0001<\/b> · Реестр договоров[\s\S]*EG-0002/);
+  assert.equal(m.reply_markup.inline_keyboard.length, 2);
+  await handleUpdate(env, { update_id: 1, callback_query: { id: 'q', from: { id: 50, first_name: 'Озод' }, data: 't:1:take', message: { message_id: 9, chat: { id: G, type: 'supergroup' } } } });
+  assert.equal((await env.DB.prepare('SELECT status FROM tickets WHERE id=1').first()).status, 'in_progress');
+  assert.match(sent.filter(s => s.chat_id === 1).at(-1).text, /Озод взял\(а\) в работу/);
+  await handleUpdate(env, { update_id: 2, callback_query: { id: 'q2', from: { id: 77, first_name: 'Чужой' }, data: 't:2:take', message: { message_id: 9, chat: { id: G, type: 'supergroup' } } } });
+  assert.equal((await env.DB.prepare('SELECT status FROM tickets WHERE id=2').first()).status, 'new');
+});

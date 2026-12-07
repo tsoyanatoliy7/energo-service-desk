@@ -126,9 +126,21 @@ async function doneFromReply(env, msg, u, text, { send }) {
 }
 
 /** Кнопки карточек в группе: g:<token>:ok|no|undo|who|as:<tgId>. */
-export async function onGroupCallback(env, cq, { tg, notifyAssignee, fmt }) {
-  const m = String(cq.data || '').match(/^g:([0-9a-f]{12}):(ok|no|undo|who|as)(?::(\d+))?$/);
+export async function onGroupCallback(env, cq, { tg, notifyAssignee, fmt, send, notifyAfterAction }) {
   const ack = text => tg(env, 'answerCallbackQuery', { callback_query_id: cq.id, ...(text ? { text, show_alert: false } : {}) });
+  // Кнопки задач в группе (напоминание): t:<id>:take|review — нажать может исполнитель или руководитель.
+  const tm = String(cq.data || '').match(/^t:(\d+):(take|review)$/);
+  if (tm) {
+    const u = await getUser(env, cq.from.id);
+    if (!u || u.role === 'pending') return ack('Сначала нажмите Start в личке с ботом');
+    const r = await applyAction(env, u, +tm[1], tm[2], 'из группы');
+    if (!r.ok) return ack(r.error);
+    await ack(tm[2] === 'take' ? 'Взято в работу' : 'Отправлено на проверку');
+    if (notifyAfterAction) await notifyAfterAction(env, r.ticket, u, tm[2]);
+    if (send) await send(env, cq.message.chat.id, `${tm[2] === 'take' ? '▶️' : '📨'} ${esc(u.full_name)} ${r.text}: ${ticketNo(r.ticket.id)} · ${esc(r.ticket.title)}`, undefined, { ticket_id: r.ticket.id, kind: 'group_' + tm[2], extra: { disable_notification: true } });
+    return;
+  }
+  const m = String(cq.data || '').match(/^g:([0-9a-f]{12}):(ok|no|undo|who|as)(?::(\d+))?$/);
   if (!m) return ack();
   const dr = await env.DB.prepare('SELECT * FROM group_drafts WHERE token=?').bind(m[1]).first();
   if (!dr) return ack('Карточка устарела');

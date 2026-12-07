@@ -2,13 +2,14 @@
 // Маршруты: POST /tg (webhook Telegram), GET /health (без побочных эффектов),
 // POST /setup (регистрация webhook, только с ключом), /desk/ и /desk/api/* (админка).
 import { ensureSchema } from './db.mjs';
-import { handleUpdate, tg } from './bot.mjs';
+import { handleUpdate, tg, send, fmt } from './bot.mjs';
 import { handleAdminApi, authorized } from './admin.mjs';
 import { scheduled } from './cron.mjs';
+import { runJobs } from './jobs.mjs';
 import { startLogin, pollLogin, logout, siteLogin } from './tglogin.mjs';
 import ADMIN_HTML from './admin.html';
 
-export const VERSION = 'v9.1';
+export const VERSION = 'v9.2';
 
 export async function webhookSecret(env) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(env.BOT_TOKEN) + ':energo-service-desk'));
@@ -39,6 +40,7 @@ export async function ensureWebhook(env) {
 export default {
   async fetch(req, env, ctx) {
     ctx?.waitUntil?.(ensureWebhook(env));
+    if (env.DB) ctx?.waitUntil?.(runJobs(env, { send, fmt }).catch(e => console.error('jobs', e?.stack || e)));
     const url = new URL(req.url);
     const p = url.pathname.replace(/\/+$/, '') || '/';
     try {
