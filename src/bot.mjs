@@ -1,3 +1,4 @@
+import { hideReFor, mentions, scrubText, scrubDeep } from './hidden.mjs';
 import { onMyChatMember, onGroupMessage, groupNotice } from './groups.mjs';
 import { isPayment, handlePayment } from './payments.mjs';
 import { rosterMatch } from './team.mjs';
@@ -23,6 +24,9 @@ export async function tg(env, method, body) {
 }
 export async function send(env, chatId, text, markup, meta) {
   let res;
+  // Скрытые люди (src/hidden.mjs): в личке такого человека имя коллеги вычищается из текста и кнопок.
+  const re = await hideReFor(env, chatId).catch(() => null);
+  if (re) { text = scrubText(text, re); if (markup) markup = scrubDeep(markup, re); }
   try { res = await tg(env, 'sendMessage', { chat_id: chatId, text, parse_mode: 'HTML', disable_web_page_preview: true, ...(markup ? { reply_markup: markup } : {}) }); }
   catch (e) { res = { ok: false, description: String(e) }; }
   if (meta) {
@@ -115,7 +119,8 @@ export async function overdueList(env, u) {
 }
 
 async function handleText(env, u, chatId, text) {
-  const users = await activeUsers(env);
+  const hre = await hideReFor(env, chatId).catch(() => null);
+  const users = (await activeUsers(env)).filter(x => !mentions(x, hre));
   const sess = await getSession(env, chatId);
   const draft = sess?.kind === 'draft' ? sess.payload : null;
   const topic = sess?.kind === 'topic' ? sess.payload : null;
@@ -221,7 +226,7 @@ async function handleCallback(env, u, cq) {
     const sess = await getSession(env, chatId);
     if (!sess || sess.kind !== 'draft' || sess.token !== m[2]) { await dropButtons(); return ack('Этот черновик уже неактуален'); }
     if (m[1] === 'x') { await clearSession(env, chatId); await dropButtons(); await ack(); return send(env, chatId, 'Отменил, ничего не записал.'); }
-    if (m[1] === 'a') { await dropButtons(); await ack(); const users = await activeUsers(env); return showDraft(env, chatId, { ...sess.payload, assignee_id: +m[3] }, users, 'Ок, исполнитель выбран.'); }
+    if (m[1] === 'a') { await dropButtons(); await ack(); const hre = await hideReFor(env, chatId).catch(() => null); const users = (await activeUsers(env)).filter(x => !mentions(x, hre)); return showDraft(env, chatId, { ...sess.payload, assignee_id: +m[3] }, users, 'Ок, исполнитель выбран.'); }
     const d = sess.payload;
     if (!d.assignee_id) return ack('Сначала выберите исполнителя');
     // Одноразовый токен: удаляем сессию до записи, повторное нажатие не создаст дубль.

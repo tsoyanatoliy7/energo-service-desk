@@ -2,8 +2,9 @@ import { sessionUser } from './tglogin.mjs';
 // API веб-админки /desk/api/*. Вход: Cloudflare Access (почта из ADMIN_EMAILS) или ключ DESK_KEY в заголовке X-Desk-Key.
 import { iso, getTicket, createTicket, applyAction, ticketNo } from './db.mjs';
 import { send, ticketText, notifyAssignee, notifyAfterAction } from './bot.mjs';
+import { hideReFor, mentions, scrubDeep } from './hidden.mjs';
 
-const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
+const jsonRaw = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
 
 function safeEq(a, b) {
   a = String(a || ''); b = String(b || '');
@@ -28,6 +29,9 @@ async function actor(env, auth) {
 
 export async function handleAdminApi(req, env, path) {
   const auth = await authorized(req, env);
+  // Скрытые люди (src/hidden.mjs): для этого входа убираем их задачи и их самих, остальное чистим от упоминаний.
+  const re = auth?.tg_id ? await hideReFor(env, auth.tg_id) : null;
+  const json = (data, status = 200) => jsonRaw(scrubDeep(data, re), status);
   if (!auth) return json({ error: 'Нет доступа', site: env.SITE_PASS === 'on' }, 401);
   const m = req.method;
   if (m === 'GET' && path === '/desk/api/state') {
@@ -37,7 +41,7 @@ export async function handleAdminApi(req, env, path) {
     const people = (await env.DB.prepare('SELECT tg_id, full_name, username, role, department, aliases FROM users ORDER BY role, full_name').all()).results || [];
     const stations = (await env.DB.prepare('SELECT id, devices, power_kw, updated_at FROM stations').all()).results || [];
     stations.sort((a, b) => (parseInt(a.id.replace(/\D+/, '')) || 0) - (parseInt(b.id.replace(/\D+/, '')) || 0));
-    return json({ now: iso(), tasks, people, stations });
+    return json({ now: iso(), tasks: tasks.filter(t => !mentions(t, re)), people: people.filter(u => !mentions(u, re)), stations });
   }
   let r = path.match(/^\/desk\/api\/tasks\/(\d+)$/);
   if (m === 'GET' && r) {
@@ -46,6 +50,7 @@ export async function handleAdminApi(req, env, path) {
     const events = (await env.DB.prepare('SELECT e.*, u.full_name FROM events e LEFT JOIN users u ON u.tg_id=e.actor_id WHERE ticket_id=? ORDER BY e.id DESC').bind(t.id).all()).results || [];
     const src = await env.DB.prepare('SELECT source_lang, source_text FROM nl_sources WHERE ticket_id=? ORDER BY id LIMIT 1').bind(t.id).first();
     const notif = (await env.DB.prepare('SELECT kind, status, created_at FROM notifications WHERE ticket_id=? ORDER BY id DESC LIMIT 20').bind(t.id).all()).results || [];
+    if (mentions([t, events, src], re)) return json({ error: 'Не найдено' }, 404);
     return json({ task: t, events, source: src, notifications: notif });
   }
   const body = m === 'POST' ? await req.json().catch(() => ({})) : {};
@@ -54,6 +59,7 @@ export async function handleAdminApi(req, env, path) {
     if (!a) return json({ error: 'Сначала админ должен написать боту /start' }, 400);
     const title = String(body.title || '').trim().slice(0, 200), description = String(body.description || '').trim().slice(0, 1000);
     const assignee = await env.DB.prepare("SELECT * FROM users WHERE tg_id=? AND role!='pending'").bind(Number(body.assignee_id)).first();
+    if (mentions(assignee, re)) return json({ error: 'Нужны название, результат и подтверждённый исполнитель' }, 400);
     if (!title || !description || !assignee) return json({ error: 'Нужны название, результат и подтверждённый исполнитель' }, 400);
     const due = new Date(body.due_at); if (isNaN(due)) return json({ error: 'Неверный срок' }, 400);
     const pr = ['P1', 'P2', 'P3'].includes(body.priority) ? body.priority : 'P2';
@@ -64,6 +70,7 @@ export async function handleAdminApi(req, env, path) {
   }
   r = path.match(/^\/desk\/api\/tasks\/(\d+)\/action$/);
   if (m === 'POST' && r) {
+    if (re && mentions(await getTicket(env, +r[1]), re)) return json({ error: 'Не найдено' }, 404);
     const a = await actor(env, auth);
     const act = String(body.action || '');
     const res = await applyAction(env, a, +r[1], act, String(body.detail || '').slice(0, 500));
