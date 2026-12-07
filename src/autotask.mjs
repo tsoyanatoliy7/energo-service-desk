@@ -7,6 +7,7 @@
 import { iso, ticketNo, getUser, activeUsers, createTicket, getTicket, applyAction } from './db.mjs';
 import { findPeople, parseDue, parsePriority, makeTitle, findStation } from './nlu.mjs';
 import { rosterMatch } from './team.mjs';
+import { dirPerson, deskRole } from './teamdir.mjs';
 
 export const AUTO_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS group_msgs (chat_id INTEGER NOT NULL, msg_id INTEGER NOT NULL, from_id INTEGER, from_name TEXT, text TEXT, reply_to INTEGER, created_at TEXT NOT NULL, PRIMARY KEY (chat_id, msg_id))`,
@@ -58,8 +59,8 @@ export async function ensureMember(env, from) {
   let u = await getUser(env, from.id);
   if (u) return u;
   const name = [from.first_name, from.last_name].filter(Boolean).join(' ') || from.username || String(from.id);
-  const r = rosterMatch(name, from.username) || { role: 'employee', department: 'Общее' };
-  const role = r.role === 'admin' ? 'employee' : r.role;
+  const r = deskRole(await dirPerson(env, from.id)) || rosterMatch(name, from.username) || { role: 'employee', department: 'Общее' };
+  const role = r.role === 'admin' && !(await dirPerson(env, from.id))?.desk_admin ? 'employee' : r.role;
   await env.DB.prepare('INSERT OR IGNORE INTO users(tg_id,full_name,username,role,department,created_at) VALUES(?,?,?,?,?,?)')
     .bind(from.id, name.slice(0, 80), from.username || null, role, r.department, iso()).run();
   return getUser(env, from.id);

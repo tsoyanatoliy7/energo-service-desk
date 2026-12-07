@@ -2,6 +2,7 @@
 // админ нажимает Start в боте, бот подтверждает вход, страница (опрос) получает cookie-сессию.
 // Сессия привязана к браузеру, который начал вход: ссылку из бота перехватывать бесполезно.
 import { iso } from './db.mjs';
+import { dirDeskAdmin, dirPerson, deskRole, isDeskAdmin } from './teamdir.mjs';
 
 const LOGIN_TTL = 5 * 60e3, SESSION_TTL = 7 * 24 * 3600e3;
 export const LOGIN_SCHEMA = [
@@ -46,7 +47,8 @@ export async function pollLogin(env, nonce, poll) {
   if (!row || row.used || row.created_at < iso(Date.now() - LOGIN_TTL) || row.poll_hash !== await sha(String(poll || ''))) return { status: 'expired' };
   if (!row.tg_id) return { status: 'wait' };
   const u = await env.DB.prepare('SELECT role FROM users WHERE tg_id=?').bind(row.tg_id).first();
-  if (u?.role !== 'admin') return { status: 'expired' };
+  const da = await dirDeskAdmin(env, row.tg_id);
+  if (!(da === undefined ? u?.role === 'admin' : da)) return { status: 'expired' };
   const done = await env.DB.prepare('UPDATE web_logins SET used=1 WHERE nonce=? AND used=0').bind(row.nonce).run();
   if (!done.meta.changes) return { status: 'expired' };
   const token = rnd(32);
@@ -62,7 +64,9 @@ export async function sessionUser(req, env) {
   await schema(env);
   const row = await env.DB.prepare('SELECT s.tg_id, s.email, u.role, u.full_name FROM web_sessions s JOIN users u ON u.tg_id=s.tg_id WHERE s.token_hash=? AND s.expires_at > ?')
     .bind(await sha(token), iso()).first();
-  return row?.role === 'admin' ? row : null;
+  if (!row) return null;
+  const da = await dirDeskAdmin(env, row.tg_id); // справочник сайта главнее базы бота
+  return (da === undefined ? row.role === 'admin' : da) ? row : null;
 }
 export async function logout(req, env) {
   const token = cookieOf(req, 'sd_session');
@@ -82,13 +86,15 @@ export async function siteLogin(env, pass) {
   if (!(Date.now() - (v.at || 0) < 120e3)) return { status: 'bad' };
   const tgId = Number(v.tgId);
   let u = await env.DB.prepare('SELECT role FROM users WHERE tg_id=?').bind(tgId).first();
-  const listed = String(env.ADMIN_TELEGRAM_ID || '').split(',').map(s => s.trim()).includes(String(tgId));
+  const listed = await isDeskAdmin(env, tgId);
   if (!u && listed) {
+    const r = deskRole(await dirPerson(env, tgId)) || { department: 'Руководство' };
     await env.DB.prepare("INSERT OR IGNORE INTO users(tg_id,full_name,username,role,department,created_at) VALUES(?,?,?,?,?,?)")
-      .bind(tgId, String(v.name || v.email || tgId).slice(0, 60), null, 'admin', 'Руководство', iso()).run();
+      .bind(tgId, String(v.name || v.email || tgId).slice(0, 60), null, 'admin', r.department, iso()).run();
     u = { role: 'admin' };
   }
-  if (u?.role !== 'admin') return { status: 'not_admin' };
+  const da = await dirDeskAdmin(env, tgId);
+  if (!(da === undefined ? u?.role === 'admin' : da)) return { status: 'not_admin' };
   await schema(env);
   const token = rnd(32);
   await env.DB.prepare('INSERT INTO web_sessions(token_hash,tg_id,expires_at,created_at,email) VALUES(?,?,?,?,?)')

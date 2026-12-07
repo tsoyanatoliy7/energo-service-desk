@@ -6,6 +6,7 @@ import { onAutoMessage } from './autotask.mjs';
 //  • задачу из группы ставят, упомянув @бота или ответив на его сообщение: черновик приходит автору в личку.
 import { iso, ticketNo, getUser } from './db.mjs';
 import { DEPARTMENTS } from './team.mjs';
+import { isDeskAdmin } from './teamdir.mjs';
 
 export const GROUP_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS tg_groups (chat_id INTEGER PRIMARY KEY, title TEXT NOT NULL, department TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, added_by INTEGER, created_at TEXT NOT NULL)`,
@@ -40,7 +41,7 @@ export async function onMyChatMember(env, mcm, { send, tg }) {
     return;
   }
   const adder = await getUser(env, mcm.from?.id);
-  const listed = String(env.ADMIN_TELEGRAM_ID || '').split(',').map(x => x.trim()).includes(String(mcm.from?.id));
+  const listed = await isDeskAdmin(env, mcm.from?.id);
   if (adder?.role !== 'admin' && !listed) {
     await send(env, chat.id, 'Подключить EnerGo Service Desk к группе может только администратор. Выхожу из группы.');
     await tg(env, 'leaveChat', { chat_id: chat.id }).catch(() => {});
@@ -73,7 +74,7 @@ export async function onGroupMessage(env, msg, { send, tg, handleText, notifyAss
   const dept = text0.match(/^\/dept(?:@\w+)?\s+(.+)$/i);
   const u = await getUser(env, from.id);
   if (dept) {
-    const listed = String(env.ADMIN_TELEGRAM_ID || '').split(',').map(x => x.trim()).includes(String(from.id));
+    const listed = await isDeskAdmin(env, from.id);
     if (u?.role !== 'admin' && !listed) return true;
     const d = DEPARTMENTS.find(x => x.toLowerCase() === dept[1].trim().toLowerCase());
     if (!d) { await send(env, chat.id, 'Такого отдела нет. Варианты: ' + DEPARTMENTS.join(', ')); return true; }

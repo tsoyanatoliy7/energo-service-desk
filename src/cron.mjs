@@ -3,6 +3,7 @@
 import { iso, ticketNo } from './db.mjs';
 import { send, reportText, fmt, notifyAssignee } from './bot.mjs';
 import { activeGroups } from './groups.mjs';
+import { syncDir } from './teamdir.mjs';
 
 const H = 3600e3;
 const esc = s => String(s ?? '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
@@ -70,6 +71,7 @@ export async function chase(env, now = Date.now()) {
 }
 
 export async function hourly(env, now = Date.now()) {
+  await syncDir(env).catch(e => console.error('teamdir', e?.message || e)); // роли и отделы из справочника сайта
   const chased = await chase(env, now);
   const alldaySet = new Set(((await env.DB.prepare('SELECT chat_id FROM tg_groups WHERE allday=1 AND active=1').all().catch(() => null))?.results || []).map(r => String(r.chat_id)));
   // 1) За час до срока — одно напоминание.

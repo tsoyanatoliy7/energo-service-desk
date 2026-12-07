@@ -1,6 +1,7 @@
 import { onMyChatMember, onGroupMessage, groupNotice } from './groups.mjs';
 import { isPayment, handlePayment } from './payments.mjs';
 import { onGroupCallback } from './autotask.mjs';
+import { dirPerson, deskRole, isDeskAdmin } from './teamdir.mjs';
 import { hideRe, mentions, hiddenForChat, scrubMessage } from './hidden.mjs';
 import { rosterMatch } from './team.mjs';
 import { confirmLogin } from './tglogin.mjs';
@@ -283,12 +284,14 @@ export async function handleUpdate(env, upd) {
   if (chatType && chatType !== 'private') return;
   let u = await getUser(env, from.id);
   if (!u) {
-    const isAdmin = String(env.ADMIN_TELEGRAM_ID || '').split(',').map(s => s.trim()).includes(String(from.id));
+    // Есть в справочнике сайта — роль и отдел оттуда, без подтверждения; иначе по-старому (ADMIN_TELEGRAM_ID или ждать админа).
+    const dr = deskRole(await dirPerson(env, from.id));
+    const isAdmin = dr ? dr.role === 'admin' : await isDeskAdmin(env, from.id);
     const name = [from.first_name, from.last_name].filter(Boolean).join(' ') || from.username || String(from.id);
     await env.DB.prepare('INSERT OR IGNORE INTO users(tg_id,full_name,username,role,department,created_at) VALUES(?,?,?,?,?,?)')
-      .bind(from.id, name, from.username || null, isAdmin ? 'admin' : 'pending', isAdmin ? 'Руководство' : 'Общее', iso()).run();
+      .bind(from.id, (dr?.name || name).slice(0, 80), from.username || null, dr ? dr.role : isAdmin ? 'admin' : 'pending', dr ? dr.department : isAdmin ? 'Руководство' : 'Общее', iso()).run();
     u = await getUser(env, from.id);
-    if (!isAdmin) {
+    if (!dr && !isAdmin) {
       const admins = (await env.DB.prepare("SELECT tg_id FROM users WHERE role='admin'").all()).results || [];
       const guess = rosterMatch(name, from.username);
       for (const a of admins) await send(env, a.tg_id, `👤 Новый человек просит доступ: ${esc(name)}${from.username ? ' @' + esc(from.username) : ''}${guess ? `\nПо оргструктуре: ${esc(guess.department)}` : ''}`, kb([[['✅ Подтвердить', `ap:${from.id}`]]]));
