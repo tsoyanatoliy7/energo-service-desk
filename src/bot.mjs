@@ -1,3 +1,4 @@
+import { onMyChatMember, onGroupMessage, groupNotice } from './groups.mjs';
 import { rosterMatch } from './team.mjs';
 import { confirmLogin } from './tglogin.mjs';
 // Логика Telegram-бота: доступ, черновики с одноразовым токеном, действия по задачам, вопросы.
@@ -87,6 +88,7 @@ async function notifyAssignee(env, t, actorId) {
   if (t.assignee_id !== actorId) await send(env, t.assignee_id, '🆕 Вам задача\n\n' + ticketText(t), kb([[['▶️ Взять', `t:${t.id}:take`]]]), { ticket_id: t.id, kind: 'assigned' });
 }
 async function notifyAfterAction(env, t, actor, action) {
+  if (action === 'accept') await groupNotice(env, t, 'closed', send);
   if (action === 'review' && t.author_id !== actor.tg_id) await send(env, t.author_id, `📨 ${ticketNo(t.id)} на проверке\n\n` + ticketText(t), ticketButtons({ tg_id: t.author_id, role: 'manager', department: t.assignee_department }, t), { ticket_id: t.id, kind: 'review' });
   if (action === 'block' && t.author_id !== actor.tg_id) await send(env, t.author_id, `⛔ ${ticketNo(t.id)}: блокер\n${esc(t.block_reason)}`, undefined, { ticket_id: t.id, kind: 'blocked' });
   if (['accept', 'return'].includes(action) && t.assignee_id !== actor.tg_id) await send(env, t.assignee_id, `${action === 'accept' ? '✔️ Принято' : '↩️ Возвращено в работу'}: ${ticketNo(t.id)} ${esc(t.title)}`, undefined, { ticket_id: t.id, kind: action });
@@ -214,6 +216,7 @@ async function handleCallback(env, u, cq) {
     const t = await getTicket(env, id);
     await dropButtons(); await ack('Создано');
     await notifyAssignee(env, t, u.tg_id);
+    await groupNotice(env, t, 'new', send);
     return send(env, chatId, `✅ Создал ${ticketNo(id)}.\n\n` + ticketText(t), ticketButtons(u, t));
   }
   m = data.match(/^t:(\d+):(\w+)$/);
@@ -240,10 +243,12 @@ async function handleCallback(env, u, cq) {
 export async function handleUpdate(env, upd) {
   const seen = await env.DB.prepare('INSERT OR IGNORE INTO processed_updates(update_id,created_at) VALUES(?,?)').bind(upd.update_id, iso()).run();
   if (!seen.meta.changes) return; // дубль от Telegram
+  if (upd.my_chat_member) return onMyChatMember(env, upd.my_chat_member, { send, tg });
   const from = upd.message?.from || upd.callback_query?.from;
   if (!from || from.is_bot) return;
   const chatType = upd.message?.chat?.type || upd.callback_query?.message?.chat?.type;
-  if (chatType && chatType !== 'private') return; // в группах бот только пишет отчёты
+  if (upd.message && (chatType === 'group' || chatType === 'supergroup')) return onGroupMessage(env, upd.message, { send, tg, handleText });
+  if (chatType && chatType !== 'private') return;
   let u = await getUser(env, from.id);
   if (!u) {
     const isAdmin = String(env.ADMIN_TELEGRAM_ID || '').split(',').map(s => s.trim()).includes(String(from.id));

@@ -2,6 +2,7 @@
 // понедельник 04:10 UTC (09:10 Ташкент) — недельный отчёт.
 import { iso, ticketNo } from './db.mjs';
 import { send, reportText, fmt } from './bot.mjs';
+import { activeGroups } from './groups.mjs';
 
 export async function hourly(env, now = Date.now()) {
   // 1) За час до срока — одно напоминание.
@@ -28,6 +29,7 @@ export async function reports(env, weekly) {
   const bosses = (await env.DB.prepare("SELECT * FROM users WHERE role IN ('admin','manager')").all()).results || [];
   for (const u of bosses) await send(env, u.tg_id, await reportText(env, u, weekly), undefined, { kind: weekly ? 'weekly' : 'daily' });
   if (env.REPORT_CHAT_ID) await send(env, env.REPORT_CHAT_ID, await reportText(env, { role: 'admin' }, weekly));
+  for (const g of await activeGroups(env)) await send(env, g.chat_id, await reportText(env, g.department === 'Руководство' ? { role: 'admin' } : { role: 'manager', department: g.department }, weekly));
 }
 
 export async function scheduled(event, env) {

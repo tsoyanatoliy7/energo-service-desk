@@ -8,16 +8,17 @@ import { scheduled } from './cron.mjs';
 import { startLogin, pollLogin, logout, siteLogin } from './tglogin.mjs';
 import ADMIN_HTML from './admin.html';
 
-export const VERSION = 'v8.5';
+export const VERSION = 'v8.6';
 
 export async function webhookSecret(env) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(env.BOT_TOKEN) + ':energo-service-desk'));
   return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
+export const ALLOWED = ['message', 'callback_query', 'my_chat_member'];
 const COMMANDS = [{ command: 'tasks', description: 'Мои задачи' }, { command: 'help', description: 'Как пользоваться' }, { command: 'cancel', description: 'Сбросить черновик' }, { command: 'id', description: 'Мой Telegram ID' }];
 export async function registerWebhook(env, origin) {
-  const r = await tg(env, 'setWebhook', { url: `${origin}/tg`, secret_token: await webhookSecret(env), allowed_updates: ['message', 'callback_query'], drop_pending_updates: false });
+  const r = await tg(env, 'setWebhook', { url: `${origin}/tg`, secret_token: await webhookSecret(env), allowed_updates: ALLOWED, drop_pending_updates: false });
   await tg(env, 'setMyCommands', { commands: COMMANDS });
   return r;
 }
@@ -30,7 +31,8 @@ export async function ensureWebhook(env) {
   try {
     const origin = String(env.PUBLIC_URL).replace(/\/+$/, '');
     const info = await tg(env, 'getWebhookInfo', {});
-    if (info?.result?.url !== `${origin}/tg`) await registerWebhook(env, origin);
+    const have = info?.result?.allowed_updates || [];
+    if (info?.result?.url !== `${origin}/tg` || ALLOWED.some(a => !have.includes(a))) await registerWebhook(env, origin);
   } catch (e) { hookChecked = false; console.error('webhook', e?.stack || e); }
 }
 

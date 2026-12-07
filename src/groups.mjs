@@ -1,0 +1,101 @@
+// Бот в рабочих группах Telegram (решение Анатолия 07.12.2026: сначала маркетинг, потом другие группы,
+// в конце — группы с клиентами). Группа привязана к отделу:
+//  • подключает бота только админ Service Desk (иначе бот выходит из группы);
+//  • в группу идут новости по задачам отдела (новая, закрыта) и дневной/недельный отчёт отдела;
+//  • задачу из группы ставят, упомянув @бота или ответив на его сообщение: черновик приходит автору в личку.
+import { iso, ticketNo, getUser } from './db.mjs';
+import { DEPARTMENTS } from './team.mjs';
+
+export const GROUP_SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS tg_groups (chat_id INTEGER PRIMARY KEY, title TEXT NOT NULL, department TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, added_by INTEGER, created_at TEXT NOT NULL)`,
+];
+const esc = s => String(s ?? '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
+
+export function guessDepartment(title) {
+  const t = String(title || '').toLowerCase();
+  if (/маркет|smm|бренд|market/.test(t)) return 'Операционный';
+  if (/операц|opera/.test(t)) return 'Операционный';
+  if (/развит|develop|локац|установ/.test(t)) return 'Развитие';
+  if (/финан|оплат|бух|казн|financ|pay/.test(t)) return 'Финансы';
+  if (/tech|техн|\bit\b|продукт|разработ|dev/.test(t)) return 'Продукт/IT';
+  return 'Общее';
+}
+
+export async function activeGroups(env, department) {
+  const q = department ? env.DB.prepare('SELECT * FROM tg_groups WHERE active=1 AND department=?').bind(department) : env.DB.prepare('SELECT * FROM tg_groups WHERE active=1');
+  return (await q.all()).results || [];
+}
+
+// Бота добавили в группу / убрали из неё.
+export async function onMyChatMember(env, mcm, { send, tg }) {
+  const chat = mcm?.chat;
+  if (!chat || !['group', 'supergroup'].includes(chat.type)) return;
+  const st = mcm.new_chat_member?.status;
+  if (st === 'left' || st === 'kicked') { await env.DB.prepare('UPDATE tg_groups SET active=0 WHERE chat_id=?').bind(chat.id).run(); return; }
+  if (st !== 'member' && st !== 'administrator') return;
+  const adder = await getUser(env, mcm.from?.id);
+  const listed = String(env.ADMIN_TELEGRAM_ID || '').split(',').map(x => x.trim()).includes(String(mcm.from?.id));
+  if (adder?.role !== 'admin' && !listed) {
+    await send(env, chat.id, 'Подключить EnerGo Service Desk к группе может только администратор. Выхожу из группы.');
+    await tg(env, 'leaveChat', { chat_id: chat.id }).catch(() => {});
+    return;
+  }
+  const dep = guessDepartment(chat.title);
+  await env.DB.prepare(`INSERT INTO tg_groups(chat_id,title,department,active,added_by,created_at) VALUES(?,?,?,1,?,?)
+    ON CONFLICT(chat_id) DO UPDATE SET title=excluded.title, active=1`).bind(chat.id, String(chat.title || '').slice(0, 120), dep, mcm.from.id, iso()).run();
+  const g = await env.DB.prepare('SELECT department FROM tg_groups WHERE chat_id=?').bind(chat.id).first();
+  await send(env, chat.id, introText(env, g.department));
+}
+
+export function introText(env, department) {
+  const bot = env.BOT_USERNAME ? '@' + env.BOT_USERNAME : 'бота';
+  return `👋 EnerGo Service Desk подключён. Отдел группы: <b>${esc(department)}</b>.\n\n` +
+    `• Поставить задачу: напишите «${bot} Рушана, подготовь пост к акции до пятницы» или ответьте на моё сообщение. Черновик пришлю вам в личку, в группе только итог.\n` +
+    `• Сюда буду писать новые и закрытые задачи отдела и отчёт в 18:00.\n` +
+    `• Чтобы получать черновики, один раз нажмите Start в личке с ${bot}.\n` +
+    `• Админ может сменить отдел: /dept ${DEPARTMENTS.join(' | ')}`;
+}
+
+// Сообщение в группе. Возвращает true, если обработано.
+export async function onGroupMessage(env, msg, { send, tg, handleText }) {
+  const chat = msg.chat, from = msg.from, text0 = (msg.text || msg.caption || '').trim();
+  const g = await env.DB.prepare('SELECT * FROM tg_groups WHERE chat_id=? AND active=1').bind(chat.id).first();
+  if (!g) return true;
+  const bot = String(env.BOT_USERNAME || '').toLowerCase();
+  const mention = bot && text0.toLowerCase().includes('@' + bot);
+  const reply = bot && String(msg.reply_to_message?.from?.username || '').toLowerCase() === bot;
+  const dept = text0.match(/^\/dept(?:@\w+)?\s+(.+)$/i);
+  const u = await getUser(env, from.id);
+  if (dept) {
+    const listed = String(env.ADMIN_TELEGRAM_ID || '').split(',').map(x => x.trim()).includes(String(from.id));
+    if (u?.role !== 'admin' && !listed) return true;
+    const d = DEPARTMENTS.find(x => x.toLowerCase() === dept[1].trim().toLowerCase());
+    if (!d) { await send(env, chat.id, 'Такого отдела нет. Варианты: ' + DEPARTMENTS.join(', ')); return true; }
+    await env.DB.prepare('UPDATE tg_groups SET department=? WHERE chat_id=?').bind(d, chat.id).run();
+    await send(env, chat.id, `Готово: группа привязана к отделу «${esc(d)}».`);
+    return true;
+  }
+  if (!mention && !reply) return true; // обычную переписку группы бот не читает и не хранит
+  const text = text0.replace(new RegExp('@' + bot, 'ig'), '').replace(/^\/\w+(@\w+)?/, '').trim();
+  if (!u || u.role === 'pending') {
+    await send(env, chat.id, `${esc(from.first_name || '')}, вы ещё не в Service Desk. Нажмите Start в личке с @${esc(env.BOT_USERNAME)}, руководитель подтвердит доступ.`);
+    return true;
+  }
+  if (!text) return true;
+  const ok = await handleText(env, u, u.tg_id, text);
+  if (ok && ok.ok === false) {
+    await send(env, chat.id, `${esc(from.first_name || '')}, не могу написать вам в личку. Откройте @${esc(env.BOT_USERNAME)} и нажмите Start, потом повторите.`);
+  } else {
+    await tg(env, 'setMessageReaction', { chat_id: chat.id, message_id: msg.message_id, reaction: [{ type: 'emoji', emoji: '👀' }] }).catch(() => {});
+  }
+  return true;
+}
+
+// Новости по задачам отдела в его группы.
+export async function groupNotice(env, t, kind, send) {
+  const groups = await activeGroups(env, t.assignee_department);
+  if (!groups.length) return;
+  const head = kind === 'new' ? '🆕 Новая задача' : kind === 'closed' ? '✅ Закрыта' : '📌';
+  const text = `${head} ${ticketNo(t.id)} · ${esc(t.title)}\nИсполнитель: ${esc(t.assignee_name)}${kind === 'new' ? `\nПоставил: ${esc(t.author_name)}` : ''}`;
+  for (const g of groups) await send(env, g.chat_id, text);
+}

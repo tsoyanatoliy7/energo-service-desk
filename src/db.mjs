@@ -3,6 +3,7 @@
 import { STATIONS } from './stations.mjs';
 
 export const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS tg_groups (chat_id INTEGER PRIMARY KEY, title TEXT NOT NULL, department TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, added_by INTEGER, created_at TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS users (tg_id INTEGER PRIMARY KEY, full_name TEXT NOT NULL, username TEXT, role TEXT NOT NULL DEFAULT 'pending', department TEXT NOT NULL DEFAULT 'Общее', aliases TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS tickets (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, description TEXT NOT NULL, priority TEXT NOT NULL DEFAULT 'P2', due_at TEXT NOT NULL, author_id INTEGER NOT NULL, assignee_id INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'new', station TEXT, block_reason TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, closed_at TEXT)`,
   `CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, ticket_id INTEGER NOT NULL, actor_id INTEGER NOT NULL, event_type TEXT NOT NULL, detail TEXT, created_at TEXT NOT NULL)`,
