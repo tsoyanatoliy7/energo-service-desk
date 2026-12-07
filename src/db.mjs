@@ -75,7 +75,7 @@ export const ACTIONS = {
   accept: { from: ['review'], to: 'closed', who: 'reviewer', ru: 'принял(а) и закрыл(а)' },
   return: { from: ['review'], to: 'in_progress', who: 'reviewer', ru: 'вернул(а) в работу' },
 };
-export const canRead = (u, t) => !!u && !!t && (u.role === 'admin' || u.tg_id === t.assignee_id || u.tg_id === t.author_id || (u.role === 'manager' && u.department === t.assignee_department));
+export const canRead = (u, t) => !!u && !!t && (u.role === 'admin' || u.role === 'director' || u.tg_id === t.assignee_id || u.tg_id === t.author_id || (u.role === 'manager' && u.department === t.assignee_department));
 export const canReview = (u, t) => !!u && !!t && (u.role === 'admin' || (u.role === 'manager' && (u.tg_id === t.author_id || u.department === t.assignee_department)));
 
 export async function applyAction(env, user, ticketId, action, detail = '') {

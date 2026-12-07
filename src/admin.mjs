@@ -26,7 +26,7 @@ async function actor(env) {
 }
 
 export async function handleAdminApi(req, env, path) {
-  if (!(await authorized(req, env))) return json({ error: 'Нет доступа' }, 401);
+  if (!(await authorized(req, env))) return json({ error: 'Нет доступа', site: env.SITE_PASS === 'on' }, 401);
   const m = req.method;
   if (m === 'GET' && path === '/desk/api/state') {
     const tasks = (await env.DB.prepare(`SELECT t.*, a.full_name AS assignee_name, a.department AS assignee_department, u.full_name AS author_name
@@ -68,7 +68,7 @@ export async function handleAdminApi(req, env, path) {
   }
   r = path.match(/^\/desk\/api\/people\/(\d+)$/);
   if (m === 'POST' && r) {
-    const role = ['admin', 'manager', 'employee', 'pending'].includes(body.role) ? body.role : null;
+    const role = ['admin', 'director', 'manager', 'employee', 'pending'].includes(body.role) ? body.role : null;
     const dep = body.department ? String(body.department).trim().slice(0, 60) : null;
     const aliases = body.aliases != null ? String(body.aliases).slice(0, 200) : null;
     await env.DB.prepare('UPDATE users SET role=COALESCE(?,role), department=COALESCE(?,department), aliases=COALESCE(?,aliases) WHERE tg_id=?').bind(role, dep, aliases, +r[1]).run();

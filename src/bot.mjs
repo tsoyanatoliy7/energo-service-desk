@@ -1,3 +1,4 @@
+import { rosterMatch } from './team.mjs';
 import { confirmLogin } from './tglogin.mjs';
 // Логика Telegram-бота: доступ, черновики с одноразовым токеном, действия по задачам, вопросы.
 import { iso, ticketNo, STATUS_RU, getUser, activeUsers, getTicket, createTicket, applyAction, canRead, addEvent } from './db.mjs';
@@ -226,10 +227,12 @@ async function handleCallback(env, u, cq) {
   }
   m = data.match(/^ap:(\d+)$/);
   if (m && u.role === 'admin') {
-    await env.DB.prepare("UPDATE users SET role='employee' WHERE tg_id=? AND role='pending'").bind(+m[1]).run();
+    const nu = await getUser(env, +m[1]);
+    const r = rosterMatch(nu?.full_name, nu?.username) || { role: 'employee', department: nu?.department || 'Общее' };
+    await env.DB.prepare("UPDATE users SET role=?, department=? WHERE tg_id=? AND role='pending'").bind(r.role, r.department, +m[1]).run();
     await dropButtons(); await ack('Подтверждён');
     await send(env, +m[1], '✅ Доступ открыт. ' + helpText(await getUser(env, +m[1])));
-    return send(env, chatId, 'Сотрудник подтверждён. Роль и отдел можно поменять в админке.');
+    return send(env, chatId, `Сотрудник подтверждён: ${esc(r.department)}, ${r.role === 'director' ? 'видит все задачи' : r.role === 'manager' ? 'руководитель отдела' : 'сотрудник'}. Поменять можно в админке.`);
   }
   return ack();
 }
@@ -250,7 +253,8 @@ export async function handleUpdate(env, upd) {
     u = await getUser(env, from.id);
     if (!isAdmin) {
       const admins = (await env.DB.prepare("SELECT tg_id FROM users WHERE role='admin'").all()).results || [];
-      for (const a of admins) await send(env, a.tg_id, `👤 Новый человек просит доступ: ${esc(name)}${from.username ? ' @' + esc(from.username) : ''}`, kb([[['✅ Подтвердить', `ap:${from.id}`]]]));
+      const guess = rosterMatch(name, from.username);
+      for (const a of admins) await send(env, a.tg_id, `👤 Новый человек просит доступ: ${esc(name)}${from.username ? ' @' + esc(from.username) : ''}${guess ? `\nПо оргструктуре: ${esc(guess.department)}` : ''}`, kb([[['✅ Подтвердить', `ap:${from.id}`]]]));
       return send(env, from.id, 'Здравствуйте! Запрос на доступ отправлен руководителю. Как только подтвердят, я напишу.');
     }
   }
