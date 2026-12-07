@@ -5,9 +5,10 @@ import { ensureSchema } from './db.mjs';
 import { handleUpdate, tg } from './bot.mjs';
 import { handleAdminApi, authorized } from './admin.mjs';
 import { scheduled } from './cron.mjs';
+import { startLogin, pollLogin, logout } from './tglogin.mjs';
 import ADMIN_HTML from './admin.html';
 
-export const VERSION = 'v8.1';
+export const VERSION = 'v8.2';
 
 export async function webhookSecret(env) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(env.BOT_TOKEN) + ':energo-service-desk'));
@@ -56,6 +57,16 @@ export default {
         const r = await registerWebhook(env, url.origin);
         return Response.json(r);
       }
+      if (p === '/desk/auth/start' && req.method === 'POST') {
+        if (!env.BOT_USERNAME) return Response.json({ error: 'Вход через Telegram не настроен' }, { status: 503 });
+        return Response.json(await startLogin(env), { headers: { 'cache-control': 'no-store' } });
+      }
+      if (p === '/desk/auth/poll' && req.method === 'POST') {
+        const b = await req.json().catch(() => ({}));
+        const r = await pollLogin(env, b.nonce, b.poll);
+        return Response.json({ status: r.status }, { headers: { 'cache-control': 'no-store', ...(r.cookie ? { 'set-cookie': r.cookie } : {}) } });
+      }
+      if (p === '/desk/auth/logout' && req.method === 'POST') return Response.json({ ok: true }, { headers: { 'set-cookie': await logout(req, env) } });
       if (p === '/desk') return new Response(ADMIN_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY' } });
       if (p.startsWith('/desk/api/')) return handleAdminApi(req, env, p);
       return new Response('not found', { status: 404 });

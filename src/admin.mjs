@@ -1,3 +1,4 @@
+import { sessionUser } from './tglogin.mjs';
 // API веб-админки /desk/api/*. Вход: Cloudflare Access (почта из ADMIN_EMAILS) или ключ DESK_KEY в заголовке X-Desk-Key.
 import { iso, getTicket, createTicket, applyAction, ticketNo } from './db.mjs';
 import { send, ticketText } from './bot.mjs';
@@ -42,6 +43,8 @@ export async function accessEmail(req, env, fetchFn = fetch) {
   } catch { return ''; }
 }
 export async function authorized(req, env, fetchFn = fetch) {
+  const su = await sessionUser(req, env);
+  if (su) return { by: 'tg:' + su.tg_id, tg_id: su.tg_id };
   if (env.DESK_KEY && safeEq(req.headers.get('x-desk-key'), env.DESK_KEY)) return { by: 'key' };
   const allowed = String(env.ADMIN_EMAILS || '').toLowerCase().split(',').map(s => s.trim()).filter(Boolean);
   if (!allowed.length) return null;

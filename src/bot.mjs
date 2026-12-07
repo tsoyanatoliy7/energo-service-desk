@@ -1,3 +1,4 @@
+import { confirmLogin } from './tglogin.mjs';
 // Логика Telegram-бота: доступ, черновики с одноразовым токеном, действия по задачам, вопросы.
 import { iso, ticketNo, STATUS_RU, getUser, activeUsers, getTicket, createTicket, applyAction, canRead, addEvent } from './db.mjs';
 import { detectLang, findPeople, findStation, parseDue, parsePriority, makeTitle, intentOf, TZ_OFFSET_H } from './nlu.mjs';
@@ -257,6 +258,13 @@ export async function handleUpdate(env, upd) {
   if (upd.callback_query) return handleCallback(env, u, upd.callback_query);
   const text = (upd.message?.text || upd.message?.caption || '').trim();
   if (!text) return send(env, from.id, 'Пришлите текст. Фото добавляйте с подписью «По EG-0042 …».');
+  const lg = text.match(/^\/start login_([0-9a-f]{32})$/);
+  if (lg) {
+    const r = await confirmLogin(env, lg[1], u);
+    if (r === 'ok') return send(env, from.id, '✅ Вход в админку Service Desk подтверждён. Вернитесь на страницу, она откроется сама.\nЕсли это были не вы, напишите Анатолию.');
+    if (r === 'not_admin') return send(env, from.id, 'Вход в админку есть только у администраторов.');
+    return send(env, from.id, 'Ссылка для входа устарела. Нажмите «Войти через Telegram» на странице ещё раз.');
+  }
   if (/^\/(start|help)/.test(text)) return send(env, from.id, helpText(u));
   if (/^\/id/.test(text)) return send(env, from.id, `Ваш Telegram ID: ${from.id}`);
   if (/^\/tasks/.test(text)) return handleText(env, u, from.id, 'мои задачи');
