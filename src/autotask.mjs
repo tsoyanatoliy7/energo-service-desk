@@ -8,7 +8,7 @@ import { iso, ticketNo, getUser, activeUsers, createTicket, getTicket, applyActi
 import { findPeople, parseDue, parsePriority, makeTitle, findStation } from './nlu.mjs';
 import { rosterMatch } from './team.mjs';
 import { dirPerson, deskRole } from './teamdir.mjs';
-import { BOSS, DUE_CHOICES, dueChoice, routeFor } from './rules.mjs';
+import { BOSS, DUE_CHOICES, dueChoice, routeFor, canAssign } from './rules.mjs';
 
 export const AUTO_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS group_msgs (chat_id INTEGER NOT NULL, msg_id INTEGER NOT NULL, from_id INTEGER, from_name TEXT, text TEXT, reply_to INTEGER, created_at TEXT NOT NULL, PRIMARY KEY (chat_id, msg_id))`,
@@ -97,6 +97,7 @@ export async function onAutoMessage(env, g, msg, { send, tg, notifyAssignee, gro
   const due = parseDue(ai.due ? ai.due + ' ' + text : text);
   const d = { title: ai.title || makeTitle(text, people), description: 'Уточнит исполнитель: что считать готовым', priority: parsePriority(text) !== 'P2' ? parsePriority(text) : ai.priority,
     due_at: due.due, due_explicit: due.explicit, dueText: due.explicit ? fmt(due.due) : '❓ не указан', author_id: author.tg_id, assignee_id: assignee?.tg_id || null, next_assignee: rt?.next && assignee?.tg_id === rt.user?.tg_id ? rt.next.tg_id : null, source_text: text, source_lang: 'ru', station: findStation(text) };
+  if (assignee && !(await canAssign(env, author, assignee))) return false; // вышестоящему задачи не ставим (иерархия)
   const token = tok();
   const sure = ai.confidence >= 0.75 && assignee && BOSS.includes(author.role);
   if (sure) {
@@ -193,6 +194,7 @@ export async function onGroupCallback(env, cq, { tg, notifyAssignee, fmt, send, 
     await ack('Отменено'); return edit(`↩️ Отменено: ${esc(d.title)}`);
   }
   if (m[2] === 'as') {
+    if (!(await canAssign(env, await getUser(env, d.author_id), await getUser(env, +m[3])))) return ack('Этому человеку задачу поставить нельзя (иерархия)');
     d.assignee_id = +m[3];
     if (dr.ticket_id) await env.DB.prepare("UPDATE tickets SET assignee_id=?, updated_at=? WHERE id=? AND status='new'").bind(d.assignee_id, iso(), dr.ticket_id).run();
     else await env.DB.prepare('UPDATE group_drafts SET payload=? WHERE token=?').bind(JSON.stringify(d), m[1]).run();

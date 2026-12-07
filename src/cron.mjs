@@ -107,7 +107,7 @@ export async function reports(env, weekly) {
   const bosses = (await env.DB.prepare("SELECT * FROM users WHERE role IN ('admin','director','manager')").all()).results || [];
   for (const u of bosses) await send(env, u.tg_id, await reportText(env, u, weekly), undefined, { kind: weekly ? 'weekly' : 'daily' });
   if (env.REPORT_CHAT_ID) await send(env, env.REPORT_CHAT_ID, await reportText(env, { role: 'admin' }, weekly));
-  for (const g of await activeGroups(env)) await send(env, g.chat_id, await reportText(env, g.department === 'Руководство' ? { role: 'admin' } : { role: 'manager', department: g.department }, weekly));
+  for (const g of (await activeGroups(env)).filter(g => !g.auto)) await send(env, g.chat_id, await reportText(env, g.department === 'Руководство' ? { role: 'admin' } : { role: 'manager', department: g.department }, weekly));
   if (!weekly) await personal(env);
 }
 

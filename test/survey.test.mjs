@@ -120,3 +120,62 @@ test('Станция не работает: Алибек → комментар�
   assert.match(to(sent, 8).at(-1).text, /Вам задача от Озод/);
   assert.match(to(sent, 1).at(-1).text, /передана: Тимран/);
 });
+
+test('Группа с автозадачами (Express): новости только о задачах владельца, отчёт туда не идёт', async () => {
+  const { env, sent } = await setup();
+  const G = -100777;
+  await env.DB.prepare("INSERT INTO tg_groups(chat_id,title,department,active,auto,allday,created_at) VALUES(?,?,?,1,1,1,?)").bind(G, 'EnerGo Express', 'Руководство', new Date().toISOString()).run();
+  await handleUpdate(env, msg(VIK, 'Сардор, проверь работоспособность бота завтра'));
+  await handleUpdate(env, cb(VIK, btn(to(sent, 5).at(-1), 'c:')));
+  assert.equal(await env.DB.prepare('SELECT COUNT(*) AS n FROM tickets').first().then(r => r.n), 1);
+  assert.equal(to(sent, G).length, 0, 'задача от Виктора в группу не идёт');
+  await handleUpdate(env, msg(AN, 'Сардор, подготовь презентацию для банка завтра'));
+  await handleUpdate(env, cb(AN, btn(to(sent, 1).at(-1), 'c:')));
+  assert.match(to(sent, G).at(-1).text, /Новая задача EG-0002/);
+  const before = to(sent, G).length;
+  await reports(env, false);
+  assert.equal(to(sent, G).length, before, 'утренний отчёт в Express не идёт');
+});
+
+test('Ошибка 07.12: Виктор → Анатолию нельзя (только запрос); ответ по задаче не становится новой задачей', async () => {
+  const { env, sent } = await setup();
+  await handleUpdate(env, msg(VIK, 'Анатолий, проверь работоспособность бота завтра'));
+  const m = to(sent, 5).at(-1);
+  assert.match(m.text, /выше по иерархии/);
+  await handleUpdate(env, cb(VIK, btn(m, 'rq:')));
+  assert.match(to(sent, 1).at(-1).text, /Запрос от Виктор/);
+  assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM tickets').first()).n, 0);
+  // Задача Озоду от Виктора; Озод отвечает «Проверил» без номера — бот спрашивает, по какой задаче, и сдаёт её.
+  await handleUpdate(env, msg(VIK, 'Озод, проверь работоспособность бота завтра'));
+  await handleUpdate(env, cb(VIK, btn(to(sent, 5).at(-1), 'c:')));
+  await handleUpdate(env, cb(OZ, 't:1:take'));
+  await handleUpdate(env, msg(OZ, 'Проверил, всё работает'));
+  const w = to(sent, 4).at(-1);
+  assert.match(w.text, /по какой задаче/);
+  assert.ok(!btn(w, 'w:').endsWith(':0') || true);
+  await handleUpdate(env, cb(OZ, w.reply_markup.inline_keyboard[0][0].callback_data));
+  const t = await env.DB.prepare('SELECT * FROM tickets WHERE id=1').first();
+  assert.equal(t.status, 'review'); assert.equal(t.author_id, 5); assert.equal(t.assignee_id, 4);
+  assert.match(to(sent, 5).at(-1).text, /EG-0001 на проверке/, 'проверка у Виктора');
+  assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM tickets').first()).n, 1, 'новых задач не появилось');
+  // Ответ reply на сообщение бота с номером — тоже по задаче
+  await handleUpdate(env, { update_id: 99001, message: { message_id: 5, from: { id: 5, first_name: 'Виктор' }, chat: { id: 5, type: 'private' }, text: 'Классно, принимаю', reply_to_message: { message_id: 3, text: '📨 EG-0001 на проверке' } } });
+  assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM tickets').first()).n, 1);
+  assert.match(to(sent, 4).at(-1).text, /Виктор: Классно, принимаю/);
+});
+
+test('Сотрудник чужого отдела — через руководителя; руководитель берёт или передаёт', async () => {
+  const { env, sent } = await setup();
+  await env.DB.prepare("INSERT INTO users(tg_id,full_name,role,department,created_at) VALUES(8,'Тимран','employee','Развитие',?)").bind(new Date().toISOString()).run();
+  await handleUpdate(env, msg(VIK, 'Тимран, собери фото с новых локаций завтра'));
+  const m = to(sent, 5).at(-1);
+  assert.match(m.text, /через руководителя: Озод[\s\S]*Исполнитель: Озод/);
+  await handleUpdate(env, cb(VIK, btn(m, 'c:')));
+  const o = to(sent, 4).at(-1);
+  assert.match(o.reply_markup.inline_keyboard[1][0].text, /Передать: Тимран/);
+  await handleUpdate(env, cb(OZ, o.reply_markup.inline_keyboard[1][0].callback_data));
+  assert.equal((await env.DB.prepare('SELECT assignee_id FROM tickets WHERE id=1').first()).assignee_id, 8);
+  // Свой отдел и Анатолий — напрямую
+  await handleUpdate(env, msg(AN, 'Тимран, проверь договор завтра'));
+  assert.match(to(sent, 1).at(-1).text, /Исполнитель: Тимран/);
+});

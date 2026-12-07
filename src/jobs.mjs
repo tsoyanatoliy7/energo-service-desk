@@ -17,11 +17,27 @@ export async function runJobs(env, { send, fmt }) {
     const lock = await env.DB.prepare('UPDATE bot_jobs SET done_at=? WHERE id=? AND done_at IS NULL').bind(iso(), j.id).run();
     if (!lock.meta.changes) continue;
     let result;
-    try { result = j.kind === 'remind' ? await remind(env, JSON.parse(j.payload), { send, fmt }) : { error: 'unknown kind' }; }
+    try { result = j.kind === 'remind' ? await remind(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'cleanup' ? await cleanup(env, JSON.parse(j.payload)) : { error: 'unknown kind' }; }
     catch (e) { result = { error: String(e?.message || e).slice(0, 200) }; }
     await env.DB.prepare('UPDATE bot_jobs SET result=? WHERE id=?').bind(JSON.stringify(result).slice(0, 2000), j.id).run();
   }
   return jobs.length;
+}
+
+// kind 'cleanup': {chat_id, from, to, keep:[]} — удалить СВОИ сообщения бота в группе в диапазоне id (по просьбе Анатолия).
+// Чужие сообщения не трогаем: своё сообщение бот узнаёт по ответу Telegram на правку (чужое «can't be edited»).
+async function cleanup(env, p) {
+  const { tg } = await import('./bot.mjs');
+  const keep = new Set((p.keep || []).map(Number)), deleted = [], batch = 35;
+  let id = p.from;
+  for (; id <= p.to && id < p.from + batch; id++) {
+    if (keep.has(id)) continue;
+    const r = await tg(env, 'editMessageReplyMarkup', { chat_id: p.chat_id, message_id: id, reply_markup: { inline_keyboard: [] } }).catch(() => null);
+    const own = r?.ok || /not modified/i.test(r?.description || '');
+    if (own) { const d = await tg(env, 'deleteMessage', { chat_id: p.chat_id, message_id: id }).catch(() => null); if (d?.ok) deleted.push(id); }
+  }
+  if (id <= p.to) await env.DB.prepare('INSERT INTO bot_jobs(kind,payload,created_at) VALUES(?,?,?)').bind('cleanup', JSON.stringify({ ...p, from: id }), iso()).run();
+  return { deleted, next: id <= p.to ? id : null };
 }
 
 async function remind(env, p, { send, fmt }) {

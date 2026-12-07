@@ -7,6 +7,7 @@ import { onAutoMessage } from './autotask.mjs';
 import { iso, ticketNo, getUser } from './db.mjs';
 import { DEPARTMENTS } from './team.mjs';
 import { isDeskAdmin } from './teamdir.mjs';
+import { isOwner } from './review.mjs';
 
 export const GROUP_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS tg_groups (chat_id INTEGER PRIMARY KEY, title TEXT NOT NULL, department TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, added_by INTEGER, created_at TEXT NOT NULL)`,
@@ -108,5 +109,11 @@ export async function groupNotice(env, t, kind, send) {
   if (!groups.length) return;
   const head = kind === 'new' ? '🆕 Новая задача' : kind === 'closed' ? '✅ Закрыта' : '📌';
   const text = `${head} ${ticketNo(t.id)} · ${esc(t.title)}\nИсполнитель: ${esc(t.assignee_name)}${kind === 'new' ? `\nПоставил: ${esc(t.author_name)}` : ''}`;
-  for (const g of groups) if (String(g.chat_id) !== String(t.group_id)) await send(env, g.chat_id, text); // в группу-источник карточка уже есть
+  // Группы с автозадачами (EnerGo Express — группа Анатолия): туда только задачи, которые поставил он сам (решение 07.12).
+  const fromOwner = await isOwner(env, t.author_id);
+  for (const g of groups) {
+    if (String(g.chat_id) === String(t.group_id)) continue; // в группу-источник карточка уже есть
+    if (g.auto && !fromOwner) continue;
+    await send(env, g.chat_id, text);
+  }
 }

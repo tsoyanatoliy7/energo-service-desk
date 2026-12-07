@@ -25,3 +25,18 @@ test('Поручение remind: задачи созданы, в группу н
   await handleUpdate(env, { update_id: 2, callback_query: { id: 'q2', from: { id: 77, first_name: 'Чужой' }, data: 't:2:take', message: { message_id: 9, chat: { id: G, type: 'supergroup' } } } });
   assert.equal((await env.DB.prepare('SELECT status FROM tickets WHERE id=2').first()).status, 'new');
 });
+
+test('Поручение cleanup: удаляет только свои сообщения, кроме keep', async () => {
+  resetSchemaFlag();
+  const { env } = makeEnv();
+  const calls = [];
+  env.TG_FAKE = async (method, body) => {
+    calls.push([method, body.message_id]);
+    if (method === 'editMessageReplyMarkup') return body.message_id % 2 ? { ok: false, description: 'Bad Request: message is not modified' } : { ok: false, description: "Bad Request: message can't be edited" };
+    return { ok: true };
+  };
+  await ensureSchema(env); await env.DB.prepare(JOBS_SCHEMA).run();
+  await env.DB.prepare('INSERT INTO bot_jobs(kind,payload,created_at) VALUES(?,?,?)').bind('cleanup', JSON.stringify({ chat_id: -1, from: 1, to: 6, keep: [3] }), new Date().toISOString()).run();
+  await runJobs(env, { send, fmt });
+  assert.deepEqual(calls.filter(c => c[0] === 'deleteMessage').map(c => c[1]), [1, 5]);
+});
