@@ -1,5 +1,6 @@
 import { onMyChatMember, onGroupMessage, groupNotice } from './groups.mjs';
 import { isPayment, handlePayment } from './payments.mjs';
+import { hideRe, mentions, hiddenForChat, scrubMessage } from './hidden.mjs';
 import { rosterMatch } from './team.mjs';
 import { confirmLogin } from './tglogin.mjs';
 // Логика Telegram-бота: доступ, черновики с одноразовым токеном, действия по задачам, вопросы.
@@ -21,8 +22,21 @@ export async function tg(env, method, body) {
   const r = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   return r.json();
 }
+// Люди, которых видит этот человек (без скрытых для него).
+async function visibleUsers(env, viewerId) {
+  const all = await activeUsers(env), re = hideRe(await hiddenForChat(env, viewerId, tg).catch(() => []));
+  return re ? all.filter(x => !mentions(x, re)) : all;
+}
 export async function send(env, chatId, text, markup, meta) {
   let res;
+  // Скрытые люди (решение Анатолия 07.12): кто скрывает, тот не получает упоминаний (личка и группы, где он есть).
+  const hide = hideRe(await hiddenForChat(env, chatId, tg).catch(() => []));
+  if (hide) {
+    if (meta?.ticket_id && mentions(await getTicket(env, meta.ticket_id), hide)) return { ok: true, hidden: true };
+    text = scrubMessage(text, hide);
+    if (text == null) return { ok: true, hidden: true };
+    if (markup?.inline_keyboard) markup = { inline_keyboard: markup.inline_keyboard.map(r => r.filter(b => !mentions(b.text, hide))).filter(r => r.length) };
+  }
   try { res = await tg(env, 'sendMessage', { chat_id: chatId, text, parse_mode: 'HTML', disable_web_page_preview: true, ...(markup ? { reply_markup: markup } : {}) }); }
   catch (e) { res = { ok: false, description: String(e) }; }
   if (meta) {
@@ -115,7 +129,7 @@ export async function overdueList(env, u) {
 }
 
 async function handleText(env, u, chatId, text) {
-  const users = await activeUsers(env);
+  const users = await visibleUsers(env, chatId);
   const sess = await getSession(env, chatId);
   const draft = sess?.kind === 'draft' ? sess.payload : null;
   const topic = sess?.kind === 'topic' ? sess.payload : null;
@@ -221,7 +235,7 @@ async function handleCallback(env, u, cq) {
     const sess = await getSession(env, chatId);
     if (!sess || sess.kind !== 'draft' || sess.token !== m[2]) { await dropButtons(); return ack('Этот черновик уже неактуален'); }
     if (m[1] === 'x') { await clearSession(env, chatId); await dropButtons(); await ack(); return send(env, chatId, 'Отменил, ничего не записал.'); }
-    if (m[1] === 'a') { await dropButtons(); await ack(); const users = await activeUsers(env); return showDraft(env, chatId, { ...sess.payload, assignee_id: +m[3] }, users, 'Ок, исполнитель выбран.'); }
+    if (m[1] === 'a') { await dropButtons(); await ack(); const users = await visibleUsers(env, chatId); return showDraft(env, chatId, { ...sess.payload, assignee_id: +m[3] }, users, 'Ок, исполнитель выбран.'); }
     const d = sess.payload;
     if (!d.assignee_id) return ack('Сначала выберите исполнителя');
     // Одноразовый токен: удаляем сессию до записи, повторное нажатие не создаст дубль.

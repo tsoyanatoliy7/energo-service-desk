@@ -57,7 +57,7 @@ test('Вход через сайт (привязка в Doc): admin входит
   const p = await putPass(env.SITE_DATA, 1);
   const r = await siteLogin(env, p);
   assert.equal(r.status, 'ok');
-  assert.deepEqual(await authorized(cookieReq(r.cookie), env), { by: 'tg:1', tg_id: 1 });
+  assert.deepEqual(await authorized(cookieReq(r.cookie), env), { by: 'tg:1', tg_id: 1, email: 'x@y.z' });
   assert.equal((await siteLogin(env, p)).status, 'bad');
 });
 test('Вход через сайт: не админ — отказ; админ из ADMIN_TELEGRAM_ID без /start — заводим и пускаем', async () => {

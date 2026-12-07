@@ -13,7 +13,12 @@ export async function sha(s) {
   const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
   return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 }
-async function schema(env) { for (const q of LOGIN_SCHEMA) await env.DB.prepare(q).run(); }
+const emailCol = new WeakSet();
+async function schema(env) {
+  for (const q of LOGIN_SCHEMA) await env.DB.prepare(q).run();
+  // Почта входа через сайт: нужна, чтобы скрывать людей (решение Анатолия 07.12).
+  if (!emailCol.has(env.DB)) { await env.DB.prepare('ALTER TABLE web_sessions ADD COLUMN email TEXT').run().catch(() => {}); emailCol.add(env.DB); }
+}
 const cookieOf = (req, name) => (req.headers.get('cookie') || '').split(/;\s*/).map(c => c.split('=')).find(([k]) => k === name)?.[1] || '';
 
 // Начать вход: nonce для ссылки в бот + секрет опроса, который знает только эта вкладка.
@@ -55,7 +60,7 @@ export async function sessionUser(req, env) {
   const token = cookieOf(req, 'sd_session');
   if (!/^[0-9a-f]{64}$/.test(token)) return null;
   await schema(env);
-  const row = await env.DB.prepare('SELECT s.tg_id, u.role, u.full_name FROM web_sessions s JOIN users u ON u.tg_id=s.tg_id WHERE s.token_hash=? AND s.expires_at > ?')
+  const row = await env.DB.prepare('SELECT s.tg_id, s.email, u.role, u.full_name FROM web_sessions s JOIN users u ON u.tg_id=s.tg_id WHERE s.token_hash=? AND s.expires_at > ?')
     .bind(await sha(token), iso()).first();
   return row?.role === 'admin' ? row : null;
 }
@@ -86,7 +91,7 @@ export async function siteLogin(env, pass) {
   if (u?.role !== 'admin') return { status: 'not_admin' };
   await schema(env);
   const token = rnd(32);
-  await env.DB.prepare('INSERT INTO web_sessions(token_hash,tg_id,expires_at,created_at) VALUES(?,?,?,?)')
-    .bind(await sha(token), tgId, iso(Date.now() + SESSION_TTL), iso()).run();
+  await env.DB.prepare('INSERT INTO web_sessions(token_hash,tg_id,expires_at,created_at,email) VALUES(?,?,?,?,?)')
+    .bind(await sha(token), tgId, iso(Date.now() + SESSION_TTL), iso(), v.email ? String(v.email).toLowerCase().slice(0, 120) : null).run();
   return { status: 'ok', cookie: `sd_session=${token}; Path=/desk; HttpOnly; Secure; SameSite=Strict; Max-Age=${SESSION_TTL / 1000}` };
 }
