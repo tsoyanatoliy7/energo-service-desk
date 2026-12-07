@@ -179,3 +179,15 @@ test('Сотрудник чужого отдела — через руковод
   await handleUpdate(env, msg(AN, 'Тимран, проверь договор завтра'));
   assert.match(to(sent, 1).at(-1).text, /Исполнитель: Тимран/);
 });
+
+test('Группа маркетинга с post_from=Виктор: публикуются только задачи Виктора', async () => {
+  const { env, sent } = await setup();
+  const G = -100888;
+  await env.DB.prepare("INSERT INTO tg_groups(chat_id,title,department,active,auto,allday,post_from,created_at) VALUES(?,?,?,1,1,0,'5',?)").bind(G, 'Маркетинг', 'Маркетинг', new Date().toISOString()).run();
+  await handleUpdate(env, msg(VIK, 'Рушана, сделай сторис про акцию завтра'));
+  await handleUpdate(env, cb(VIK, btn(to(sent, 5).at(-1), 'c:')));
+  assert.match(to(sent, G).at(-1).text, /Новая задача EG-0001/);
+  await handleUpdate(env, msg(AN, 'Рушана, сделай пост про станцию завтра'));
+  await handleUpdate(env, cb(AN, btn(to(sent, 1).at(-1), 'c:')));
+  assert.ok(!to(sent, G).some(s => /EG-0002/.test(s.text)));
+});

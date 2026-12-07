@@ -21,7 +21,8 @@ export const AUTO_MIGRATIONS = [
   'ALTER TABLE tickets ADD COLUMN next_assignee INTEGER',
   'ALTER TABLE group_msgs ADD COLUMN checked INTEGER NOT NULL DEFAULT 0', // разобрано ИИ (сверка раз в 5 минут добирает пропущенное)
   'ALTER TABLE group_msgs ADD COLUMN tries INTEGER NOT NULL DEFAULT 0',
-  'ALTER TABLE group_msgs ADD COLUMN reply_from INTEGER', // после диагностики задача переходит к нему (станции: Алибек → Озод)
+  'ALTER TABLE group_msgs ADD COLUMN reply_from INTEGER',
+  'ALTER TABLE tg_groups ADD COLUMN post_from TEXT', // чьи задачи публиковать в группе (tg id через запятую): Express — Анатолий, маркетинг — Виктор // после диагностики задача переходит к нему (станции: Алибек → Озод)
 ];
 const esc = s => String(s ?? '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
 const tok = () => [...crypto.getRandomValues(new Uint8Array(6))].map(b => b.toString(16).padStart(2, '0')).join('');

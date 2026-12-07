@@ -111,11 +111,12 @@ export async function groupNotice(env, t, kind, send) {
   if (!groups.length) return;
   const head = kind === 'new' ? '🆕 Новая задача' : kind === 'closed' ? '✅ Закрыта' : '📌';
   const text = `${head} ${ticketNo(t.id)} · ${esc(t.title)}\nИсполнитель: ${esc(t.assignee_name)}${kind === 'new' ? `\nПоставил: ${esc(t.author_name)}` : ''}`;
-  // Группа 24/7 (EnerGo Express — группа Анатолия): туда только задачи, которые поставил он сам (решение 07.12).
+  // В группе публикуем задачи только её «хозяина» (решение Анатолия 07.12): Express — Анатолий, маркетинг — Виктор.
+  // post_from не задан: группа 24/7 — только владелец; остальные — все задачи отдела.
   const fromOwner = await isOwner(env, t.author_id);
   for (const g of groups) {
     if (String(g.chat_id) === String(t.group_id)) continue; // в группу-источник карточка уже есть
-    if (g.allday && !fromOwner) continue;
+    if (g.post_from ? !String(g.post_from).split(',').map(x => x.trim()).includes(String(t.author_id)) : (g.allday && !fromOwner)) continue;
     await send(env, g.chat_id, text);
   }
 }
