@@ -9,10 +9,6 @@ rules = [{ type = "Text", globs = ["**/*.html"], fallthrough = true }]
 
 [vars]
 AI_MODEL = "@cf/meta/llama-3.1-8b-instruct-fp8"
-# Вход через Cloudflare Access (почта проверяется по подписи JWT):
-# ACCESS_TEAM_DOMAIN = "<команда>.cloudflareaccess.com"
-# ACCESS_AUD = "<Application Audience tag>"
-# ADMIN_EMAILS = "почта1,почта2"
 # Секреты задаются в Cloudflare, не здесь: BOT_TOKEN, ADMIN_TELEGRAM_ID, DESK_KEY
 
 [[d1_databases]]
@@ -35,10 +31,7 @@ workers_dev = true
 AI_MODEL = "@cf/meta/llama-3.1-8b-instruct-fp8"
 PUBLIC_URL = "https://energo-service-desk.tsoy-anatoliy7.workers.dev"
 BOT_USERNAME = "EnerGosdbot"
-# Админка energoexpress.uz/desk закрыта Cloudflare Access (приложение «EnerGo Service Desk»)
-ACCESS_TEAM_DOMAIN = "fragrant-bird-6b5c.cloudflareaccess.com"
-ACCESS_AUD = "3ee260256682471a9af55324866c74e00f50f93e1b50a9afb0dd14d7e0579f71"
-# ADMIN_EMAILS (почты админов) задан в Cloudflare → Settings → Variables, в репозиторий не кладём
+# Админка energoexpress.uz/desk: вход через Telegram (@EnerGosdbot, только admin)
 
 [[env.production.d1_databases]]
 binding = "DB"

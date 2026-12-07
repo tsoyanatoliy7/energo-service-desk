@@ -41,3 +41,9 @@ test('Сессия перестаёт работать, если человек�
   await env.DB.prepare("UPDATE users SET role='member' WHERE tg_id=1").run();
   assert.equal(await authorized(cookieReq(r.cookie), env), null);
 });
+test('Заголовки Cloudflare Access больше не дают доступа', async () => {
+  const { env } = await setup();
+  env.ADMIN_EMAILS = 'boss@energo.uz';
+  const req = new Request('https://x/desk/api/state', { headers: { 'cf-access-authenticated-user-email': 'boss@energo.uz', 'cf-access-jwt-assertion': 'a.b.c' } });
+  assert.equal(await authorized(req, env), null);
+});

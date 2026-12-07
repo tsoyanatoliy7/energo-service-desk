@@ -11,45 +11,12 @@ function safeEq(a, b) {
   let x = 0; for (let i = 0; i < a.length; i++) x |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return x === 0;
 }
-// Почта из Cloudflare Access принимается только с проверенной подписью (заголовок Cf-Access-Jwt-Assertion).
-// Голый заголовок cf-access-authenticated-user-email не доверяем: на workers.dev его может прислать кто угодно.
-// Нужны переменные ACCESS_TEAM_DOMAIN (например energo.cloudflareaccess.com) и ACCESS_AUD (Application Audience tag).
-const b64u = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(s.length / 4) * 4, '=')), c => c.charCodeAt(0));
-let jwksCache = { at: 0, keys: [] };
-async function accessKeys(team, fetchFn) {
-  if (Date.now() - jwksCache.at < 3600e3 && jwksCache.keys.length) return jwksCache.keys;
-  const r = await fetchFn(`https://${team}/cdn-cgi/access/certs`);
-  const j = await r.json();
-  jwksCache = { at: Date.now(), keys: j.keys || [] };
-  return jwksCache.keys;
-}
-export async function accessEmail(req, env, fetchFn = fetch) {
-  const token = req.headers.get('cf-access-jwt-assertion');
-  const team = String(env.ACCESS_TEAM_DOMAIN || '').trim(), aud = String(env.ACCESS_AUD || '').trim();
-  if (!token || !team || !aud) return '';
-  try {
-    const [h, p, sig] = token.split('.');
-    const head = JSON.parse(new TextDecoder().decode(b64u(h)));
-    const pay = JSON.parse(new TextDecoder().decode(b64u(p)));
-    if (head.alg !== 'RS256') return '';
-    const jwk = (await accessKeys(team, fetchFn)).find(k => k.kid === head.kid);
-    if (!jwk) return '';
-    const key = await crypto.subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
-    const ok = await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, b64u(sig), new TextEncoder().encode(h + '.' + p));
-    if (!ok) return '';
-    const auds = Array.isArray(pay.aud) ? pay.aud : [pay.aud];
-    if (!auds.includes(aud) || pay.iss !== `https://${team}` || !(pay.exp * 1000 > Date.now())) return '';
-    return String(pay.email || '').toLowerCase();
-  } catch { return ''; }
-}
-export async function authorized(req, env, fetchFn = fetch) {
+// Решение Анатолия 07.12: вход в админку только через Telegram (подтверждение в @EnerGosdbot, роль admin).
+// Cloudflare Access больше не используется. DESK_KEY — аварийный вход, на боевом не задан.
+export async function authorized(req, env) {
+  if (env.DESK_KEY && safeEq(req.headers.get('x-desk-key'), env.DESK_KEY)) return { by: 'key' };
   const su = await sessionUser(req, env);
   if (su) return { by: 'tg:' + su.tg_id, tg_id: su.tg_id };
-  if (env.DESK_KEY && safeEq(req.headers.get('x-desk-key'), env.DESK_KEY)) return { by: 'key' };
-  const allowed = String(env.ADMIN_EMAILS || '').toLowerCase().split(',').map(s => s.trim()).filter(Boolean);
-  if (!allowed.length) return null;
-  const email = await accessEmail(req, env, fetchFn);
-  if (email && allowed.includes(email)) return { by: email };
   return null;
 }
 async function actor(env) {
