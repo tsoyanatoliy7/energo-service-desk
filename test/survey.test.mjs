@@ -46,7 +46,8 @@ test('Маршруты типовых задач', () => {
   const users = [{ tg_id: 2, full_name: 'Рушана', department: 'Маркетинг' }, { tg_id: 4, full_name: 'Озод Х', department: 'Развитие' }, { tg_id: 9, full_name: 'Тимран', department: 'Сервис', role: 'employee' }];
   assert.equal(routeFor('подготовить пост к акции', users).user.tg_id, 2);
   assert.equal(routeFor('проверить договор аренды на новой локации', users).user.tg_id, 4);
-  assert.equal(routeFor('EnerGo 17 не заряжает', users).user.tg_id, 9);
+  const st = routeFor('EnerGo 17 не заряжает', [...users, { tg_id: 7, full_name: 'Алибек', department: 'Продукт/IT' }]);
+  assert.equal(st.user.tg_id, 7); assert.equal(st.next.tg_id, 4, 'потом Озод');
   assert.equal(routeFor('жалоба клиента на списание', users).user, null, 'Асадбека нет в боте');
   assert.equal(routeFor('как дела', users), null);
   const d = new Date(dueChoice('d1', DAY)); assert.equal(d.getUTCHours(), 13, 'завтра 18:00 Ташкент');
@@ -92,4 +93,30 @@ test('Утром: отчёт руководителям и каждому его
   await reports(env, false);
   assert.match(to(sent, 2).at(-1).text, /Ваши задачи \(1\)[\s\S]*⚠️ EG-0001 · Сторис · не взята/);
   assert.match(to(sent, 4).at(-1).text, /Отчёт/);
+});
+
+test('Станция не работает: Алибек → комментарий → Озод → передаёт сотруднику', async () => {
+  const { env, sent } = await setup();
+  const now = new Date().toISOString();
+  for (const [id, n, d] of [[7, 'Алибек', 'Продукт/IT'], [8, 'Тимран', 'Развитие']])
+    await env.DB.prepare("INSERT INTO users(tg_id,full_name,role,department,created_at) VALUES(?,?,'employee',?,?)").bind(id, n, d, now).run();
+  await handleUpdate(env, msg(AN, 'EnerGo 17 не заряжает, срочно разобраться до завтра'));
+  const m = to(sent, 1).at(-1);
+  assert.match(m.text, /Исполнитель: Алибек[\s\S]*После диагностики: Озод/);
+  await handleUpdate(env, cb(AN, btn(m, 'c:')));
+  const AL = { id: 7, name: 'Алибек' };
+  await handleUpdate(env, cb(AL, 't:1:take'));
+  await handleUpdate(env, msg(AL, 'По EG-0001 сделано: сгорел контроллер второго коннектора, нужна замена платы'));
+  let t = await env.DB.prepare('SELECT * FROM tickets WHERE id=1').first();
+  assert.equal(t.assignee_id, 4); assert.equal(t.status, 'new'); assert.equal(t.next_assignee, null);
+  assert.match(t.description, /Диагностика \(Алибек\): сгорел контроллер/);
+  const oz = to(sent, 4).at(-1);
+  assert.match(oz.text, /после диагностики/);
+  assert.match(to(sent, 8).at(-1).text, /Для сведения: EG-0001[\s\S]*сгорел контроллер/, 'Тимран в копии');
+  assert.match(oz.reply_markup.inline_keyboard[1][0].text, /Тимран/, 'Тимран первым в списке');
+  await handleUpdate(env, cb(OZ, btn(oz, 'ho:')));
+  t = await env.DB.prepare('SELECT * FROM tickets WHERE id=1').first();
+  assert.equal(t.assignee_id, 8);
+  assert.match(to(sent, 8).at(-1).text, /Вам задача от Озод/);
+  assert.match(to(sent, 1).at(-1).text, /передана: Тимран/);
 });

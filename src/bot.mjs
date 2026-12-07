@@ -6,7 +6,7 @@ import { hideRe, mentions, hiddenForChat, scrubMessage } from './hidden.mjs';
 import { rosterMatch } from './team.mjs';
 import { confirmLogin } from './tglogin.mjs';
 import { canSet, SETTER_DENY, DUE_CHOICES, dueChoice, routeFor } from './rules.mjs';
-import { submitWork, onReviewCallback, REASON_RE, saveLateReason } from './review.mjs';
+import { submitWork, onReviewCallback, REASON_RE, saveLateReason, passTo } from './review.mjs';
 // Логика Telegram-бота: доступ, черновики с одноразовым токеном, действия по задачам, вопросы.
 import { iso, ticketNo, STATUS_RU, getUser, activeUsers, getTicket, createTicket, applyAction, canRead, addEvent } from './db.mjs';
 import { detectLang, findPeople, findStation, parseDue, parsePriority, makeTitle, intentOf, TZ_OFFSET_H } from './nlu.mjs';
@@ -54,7 +54,7 @@ export function ticketText(t) {
   const od = t.status !== 'closed' && t.status !== 'review' && new Date(t.due_at).getTime() < Date.now();
   return `🎫 <b>${ticketNo(t.id)}</b> · ${esc(t.title)}\nСтатус: ${STATUS_RU[t.status]}${od ? ' · ⚠️ просрочено' : ''}\nПриоритет: ${t.priority}\nИсполнитель: ${esc(t.assignee_name)} (${esc(t.assignee_department)})\nСрок: ${fmt(t.due_at)}${t.station ? `\nСтанция: ${esc(t.station)}` : ''}${t.block_reason && t.status === 'blocked' ? `\nБлокер: ${esc(t.block_reason)}` : ''}\nПостановщик: ${esc(t.author_name)}\n\nРезультат: ${esc(t.description)}`;
 }
-const EV_RU = { ai_review: 'Бот проверил результат', ai_fix: 'Дорабатывает по замечаниям бота', ai_declined: 'Сдал(а) без учёта замечаний бота', late_reason: 'Причина просрочки', created: 'Поставлена', take: 'Взял(а) в работу', block: 'Блокер', unblock: 'Снят блокер', review: 'Сдал(а) на проверку', accept: 'Принята, закрыта', return: 'Возвращена в работу' };
+const EV_RU = { ai_review: 'Бот проверил результат', handoff: 'Передана дальше', ai_fix: 'Дорабатывает по замечаниям бота', ai_declined: 'Сдал(а) без учёта замечаний бота', late_reason: 'Причина просрочки', created: 'Поставлена', take: 'Взял(а) в работу', block: 'Блокер', unblock: 'Снят блокер', review: 'Сдал(а) на проверку', accept: 'Принята, закрыта', return: 'Возвращена в работу' };
 // История задачи: кто и когда поставил, взял, сдал, закрыл.
 export async function historyText(env, id) {
   const ev = (await env.DB.prepare('SELECT event_type, created_at FROM events WHERE ticket_id=? ORDER BY id').bind(id).all()).results || [];
@@ -101,7 +101,7 @@ async function translateTitle(env, text) {
 
 function draftText(d, users) {
   const a = users.find(u => u.tg_id === d.assignee_id);
-  return `📝 <b>Черновик задачи</b>\n${esc(d.title || '— без названия —')}\n\nИсполнитель: ${a ? esc(a.full_name) + ' (' + esc(a.department) + ')' : '❓ не выбран'}\nСрок: ${d.due_explicit ? fmt(d.due_at) : '❓ не указан'}\nПриоритет: ${d.priority}${d.station ? '\nСтанция: ' + esc(d.station) : ''}\nРезультат: ${esc(d.description)}${d.lang !== 'ru' ? `\n\nОригинал: «${esc(d.source_text)}»` : ''}`;
+  return `📝 <b>Черновик задачи</b>\n${esc(d.title || '— без названия —')}\n\nИсполнитель: ${a ? esc(a.full_name) + ' (' + esc(a.department) + ')' : '❓ не выбран'}\nСрок: ${d.due_explicit ? fmt(d.due_at) : '❓ не указан'}\nПриоритет: ${d.priority}${d.station ? '\nСтанция: ' + esc(d.station) : ''}\nРезультат: ${esc(d.description)}${d.next_assignee ? `\nПосле диагностики: ${esc(users.find(x => x.tg_id === d.next_assignee)?.full_name || '')} назначит исполнителя` : ''}${d.lang !== 'ru' ? `\n\nОригинал: «${esc(d.source_text)}»` : ''}`;
 }
 async function showDraft(env, chatId, d, users, note) {
   const token = newToken();
@@ -130,7 +130,7 @@ export async function notifyAfterAction(env, t, actor, action) {
   if (['accept', 'return'].includes(action) && t.assignee_id !== actor.tg_id) await send(env, t.assignee_id, `${action === 'accept' ? '✔️ Принято' : '↩️ Возвращено в работу'}: ${ticketNo(t.id)} ${esc(t.title)}`, undefined, { ticket_id: t.id, kind: action });
 }
 
-const deps = () => ({ send, notifyAfterAction, ticketText, reviewButtons, fmt });
+const deps = () => ({ send, notifyAfterAction, ticketText, reviewButtons, fmt, notifyAssignee });
 /** Сдать работу (с проверкой ИИ). */
 export const submit = (env, u, t, text) => submitWork(env, u, t, text, deps());
 
@@ -223,6 +223,7 @@ async function handleText(env, u, chatId, text) {
     title, description: 'Уточнит исполнитель: что считать готовым', priority: parsePriority(text), due_at: due.due, due_explicit: due.explicit,
     station: findStation(text, await stationIds(env)), assignee_id: ambiguous ? null : hits.length ? hits[0].user.tg_id : rt?.user?.tg_id || null,
     route: rt ? rt.rule.why + (rt.user ? '' : ' (этого человека ещё нет в боте, выберите сами)') : null,
+    next_assignee: !hits.length && rt?.user && rt?.next ? rt.next.tg_id : null,
     author_id: u.tg_id, source_text: text, lang,
   };
   const res = text.match(/(?:результат|нужно|нужен|чтобы)\s*[:\-]?\s*([^.]+)/i);
@@ -263,6 +264,13 @@ async function handleCallback(env, u, cq) {
     if (!sess || sess.kind !== 'draft' || sess.token !== m[1]) { await dropButtons(); return ack('Этот черновик уже неактуален'); }
     await dropButtons(); await ack();
     return showDraft(env, chatId, { ...sess.payload, due_at: dueChoice(m[2]), due_explicit: true }, await visibleUsers(env, chatId), 'Ок, срок поставил.');
+  }
+  m = data.match(/^ho:(\d+):(\d+)$/);
+  if (m) {
+    const r = await passTo(env, u, +m[1], +m[2], deps());
+    if (!r.ok) return ack(r.text);
+    await dropButtons(); await ack('Передано');
+    return send(env, chatId, r.text);
   }
   m = data.match(/^rv:(\d+):(fix|asis)$/);
   if (m) {

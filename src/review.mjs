@@ -58,6 +58,7 @@ export async function submitWork(env, u, t, result, deps) {
   const { send, notifyAfterAction } = deps;
   // Руководитель закрывает за исполнителя — как раньше, без проверки ИИ.
   if (u.tg_id !== t.assignee_id) return plainReview(env, u, t, result, deps);
+  if (t.next_assignee) return handoff(env, u, t, result, deps);
   if (!['in_progress', 'blocked', 'new'].includes(t.status)) return { ok: false, text: `Сейчас статус задачи не позволяет сдать её.` };
   if (overdue(t) && !(await lateReason(env, t.id))) {
     await addEvent(env, t.id, u.tg_id, 'note', result);
@@ -124,4 +125,42 @@ export async function saveLateReason(env, u, t, reason, send) {
   await addEvent(env, t.id, u.tg_id, 'late_reason', reason.slice(0, 1000));
   if (t.author_id !== u.tg_id) await send(env, t.author_id, `🕒 Причина просрочки ${ticketNo(t.id)} · ${esc(t.title)}\n${esc(u.full_name)}: ${esc(reason)}`, undefined, { ticket_id: t.id, kind: 'late_reason' });
   return `Записал причину по ${ticketNo(t.id)}. Теперь можно сдать: «По ${ticketNo(t.id)} сделано: …».`;
+}
+
+// Станция не работает (решение Анатолия 07.12): сначала Алибек смотрит и пишет комментарий, потом задача
+// переходит к Озоду, а он назначает ответственного из своей команды.
+const SERVICE_HELPER = /^тимран/i;
+async function handoff(env, u, t, comment, deps) {
+  const c = String(comment || '').replace(/^по\s+eg-?\d+[\s,.:—-]*(сделано|сделал[аи]?|готово|комментарий)?[\s:—-]*/i, '').trim();
+  if (c.length < 3 || /^(готово|из группы)$/i.test(c)) return { ok: false, text: `Напишите комментарий по станции: «По ${ticketNo(t.id)} сделано: что выяснили, что нужно сделать». Потом задача уйдёт дальше.` };
+  const next = await env.DB.prepare('SELECT * FROM users WHERE tg_id=?').bind(t.next_assignee).first();
+  if (!next) return plainReview(env, u, t, comment, deps);
+  const desc = `Диагностика (${u.full_name}): ${c}`.slice(0, 2000);
+  const r = await env.DB.prepare("UPDATE tickets SET assignee_id=?, next_assignee=NULL, status='new', description=?, updated_at=? WHERE id=? AND assignee_id=?").bind(next.tg_id, desc, iso(), t.id, u.tg_id).run();
+  if (!r.meta.changes) return { ok: false, text: 'Задачу только что изменил кто-то другой' };
+  await addEvent(env, t.id, u.tg_id, 'handoff', `${u.full_name} → ${next.full_name}: ${c}`.slice(0, 1000));
+  const tk = await getTicket(env, t.id);
+  // Тимран помогает с сервисом и хочет развиваться в нём (Анатолий 07.12): первый в списке и получает копию диагностики.
+  const team = ((await env.DB.prepare("SELECT tg_id, full_name FROM users WHERE department=? AND tg_id<>? AND role IN ('employee','manager','director') ORDER BY full_name").bind(next.department, next.tg_id).all()).results || [])
+    .sort((a, b) => SERVICE_HELPER.test(b.full_name) - SERVICE_HELPER.test(a.full_name)).slice(0, 8);
+  for (const h of team.filter(x => SERVICE_HELPER.test(x.full_name))) await deps.send(env, h.tg_id, `👀 Для сведения: ${ticketNo(tk.id)} · ${esc(tk.title)}\n${esc(desc)}\nЗадача у ${esc(next.full_name)}, он(а) назначит исполнителя.`, undefined, { ticket_id: tk.id, kind: 'cc' });
+  const kb = { inline_keyboard: [[{ text: '▶️ Возьму сам', callback_data: `t:${tk.id}:take` }], ...team.map(x => [{ text: '👤 Передать: ' + x.full_name, callback_data: `ho:${tk.id}:${x.tg_id}` }])] };
+  await deps.send(env, next.tg_id, `🔧 Задача после диагностики. Назначьте ответственного или возьмите сами.\n\n${deps.ticketText(tk)}`, kb, { ticket_id: tk.id, kind: 'assigned' });
+  if (tk.author_id !== u.tg_id && tk.author_id !== next.tg_id) await deps.send(env, tk.author_id, `🔧 ${ticketNo(tk.id)}: ${esc(u.full_name)} дал(а) комментарий, задача передана ${esc(next.full_name)}.\n${esc(c)}`, undefined, { ticket_id: tk.id, kind: 'handoff' });
+  return { ok: true, ticket: tk, text: `${ticketNo(tk.id)}: комментарий записал, задача передана ${esc(next.full_name)}.` };
+}
+
+/** Кнопка ho:<id>:<tg> — руководитель передаёт задачу сотруднику. */
+export async function passTo(env, u, id, toId, deps) {
+  const t = await getTicket(env, id);
+  if (!t || !(t.assignee_id === u.tg_id || u.role === 'admin')) return { ok: false, text: 'Передать может тот, у кого задача' };
+  if (t.status !== 'new' && t.status !== 'in_progress') return { ok: false, text: 'Задачу уже нельзя передать' };
+  const to = await env.DB.prepare('SELECT * FROM users WHERE tg_id=?').bind(toId).first();
+  if (!to) return { ok: false, text: 'Сотрудник не найден' };
+  await env.DB.prepare("UPDATE tickets SET assignee_id=?, status='new', updated_at=? WHERE id=?").bind(toId, iso(), id).run();
+  await addEvent(env, id, u.tg_id, 'handoff', `${u.full_name} → ${to.full_name}`);
+  const tk = await getTicket(env, id);
+  await deps.notifyAssignee(env, tk, u.tg_id, `🆕 Вам задача от ${esc(u.full_name)}`);
+  if (tk.author_id !== u.tg_id) await deps.send(env, tk.author_id, `👤 ${ticketNo(id)} передана: ${esc(to.full_name)} (назначил ${esc(u.full_name)}).`, undefined, { ticket_id: id, kind: 'handoff' });
+  return { ok: true, text: `${ticketNo(id)} передана: ${esc(to.full_name)}. Я буду следить за сроком и напоминать.` };
 }

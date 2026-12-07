@@ -26,7 +26,7 @@ export async function chase(env, now = Date.now()) {
   const awake = t => workHours(now) || allday.has(String(t.group_id));
   const open = (await env.DB.prepare(`${withNames} WHERE t.status IN ('new','review') AND t.assignee_id<>t.author_id`).all()).results || [];
   for (const t of open) {
-    const age = now - new Date(t.created_at).getTime();
+    const age = now - new Date(t.status === 'new' ? t.updated_at : t.created_at).getTime(); // после передачи отсчёт заново
     if (t.status === 'new') {
       // 1) Не доставлено (человек не нажал Start) — пробуем снова каждый прогон.
       if (!(await lastSent(env, t.id, 'assigned'))) {

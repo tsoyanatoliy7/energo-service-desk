@@ -63,6 +63,7 @@ export async function createTicket(env, d) {
   const r = await env.DB.prepare(`INSERT INTO tickets(title,description,priority,due_at,author_id,assignee_id,status,station,created_at,updated_at)
     VALUES(?,?,?,?,?,?,'new',?,?,?)`).bind(d.title, d.description, d.priority, d.due_at, d.author_id, d.assignee_id, d.station || null, now, now).run();
   const id = r.meta.last_row_id;
+  if (d.next_assignee) await env.DB.prepare('UPDATE tickets SET next_assignee=? WHERE id=?').bind(d.next_assignee, id).run();
   await addEvent(env, id, d.author_id, 'created', d.title);
   if (d.source_text) {
     await env.DB.prepare('INSERT INTO nl_sources(ticket_id,actor_id,action,source_lang,source_text,normalized_ru,created_at) VALUES(?,?,?,?,?,?,?)')

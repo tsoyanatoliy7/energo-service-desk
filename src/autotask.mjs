@@ -18,6 +18,7 @@ export const AUTO_MIGRATIONS = [
   'ALTER TABLE tg_groups ADD COLUMN auto INTEGER NOT NULL DEFAULT 0',
   'ALTER TABLE tg_groups ADD COLUMN allday INTEGER NOT NULL DEFAULT 0',
   'ALTER TABLE tickets ADD COLUMN group_id INTEGER',
+  'ALTER TABLE tickets ADD COLUMN next_assignee INTEGER', // после диагностики задача переходит к нему (станции: Алибек → Озод)
 ];
 const esc = s => String(s ?? '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
 const tok = () => [...crypto.getRandomValues(new Uint8Array(6))].map(b => b.toString(16).padStart(2, '0')).join('');
@@ -91,10 +92,11 @@ export async function onAutoMessage(env, g, msg, { send, tg, notifyAssignee, gro
   const context = ((await env.DB.prepare('SELECT from_name, text FROM group_msgs WHERE chat_id=? AND msg_id<? ORDER BY msg_id DESC LIMIT 8').bind(msg.chat.id, msg.message_id).all()).results || []).reverse();
   const ai = await classify(env, { text, author: author.full_name, context, names: users.map(u => u.full_name) });
   if (!ai?.task || ai.confidence < 0.5) return false;
-  let assignee = (ai.assignee && findPeople(ai.assignee, users)[0]?.user) || people[0]?.user || replyPerson || routeFor(text, users)?.user || null;
+  const rt = routeFor(text, users);
+  let assignee = (ai.assignee && findPeople(ai.assignee, users)[0]?.user) || people[0]?.user || replyPerson || rt?.user || null;
   const due = parseDue(ai.due ? ai.due + ' ' + text : text);
   const d = { title: ai.title || makeTitle(text, people), description: 'Уточнит исполнитель: что считать готовым', priority: parsePriority(text) !== 'P2' ? parsePriority(text) : ai.priority,
-    due_at: due.due, due_explicit: due.explicit, dueText: due.explicit ? fmt(due.due) : '❓ не указан', author_id: author.tg_id, assignee_id: assignee?.tg_id || null, source_text: text, source_lang: 'ru', station: findStation(text) };
+    due_at: due.due, due_explicit: due.explicit, dueText: due.explicit ? fmt(due.due) : '❓ не указан', author_id: author.tg_id, assignee_id: assignee?.tg_id || null, next_assignee: rt?.next && assignee?.tg_id === rt.user?.tg_id ? rt.next.tg_id : null, source_text: text, source_lang: 'ru', station: findStation(text) };
   const token = tok();
   const sure = ai.confidence >= 0.75 && assignee && BOSS.includes(author.role);
   if (sure) {

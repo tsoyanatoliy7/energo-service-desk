@@ -22,7 +22,7 @@ export function dueChoice(code, now = Date.now()) {
 
 // Типовые задачи → ответственный (опрос, вопрос 11). Имена — как в справочнике сайта.
 export const ROUTES = [
-  { why: 'станция не работает → сервис', re: /(станци|energo\s*\d|зарядк|коннектор|пистолет)[\s\S]*(не\s+работа|не\s+заряжа|не\s+запуска|слома|ошибк|авари|оффлайн|offline|не\s+включа)|(не\s+работа|не\s+заряжа|не\s+запуска|слома|авари)[\s\S]*(станци|energo\s*\d|зарядк)/i, dept: /сервис|эксплуатац|техн/i, names: ['Тимран'] },
+  { why: 'станция не работает → сначала Алибек (диагностика), потом Озод назначает исполнителя', then: 'Озод', re: /(станци|energo\s*\d|зарядк|коннектор|пистолет)[\s\S]*(не\s+работа|не\s+заряжа|не\s+запуска|слома|ошибк|авари|оффлайн|offline|не\s+включа)|(не\s+работа|не\s+заряжа|не\s+запуска|слома|авари)[\s\S]*(станци|energo\s*\d|зарядк)/i, names: ['Алибек'] },
   { why: 'жалоба клиента → Асадбек', re: /жалоб|недовол|клиент\s+(пишет|жалует|ругает)|претензи|возврат\s+денег/i, names: ['Асадбек'] },
   { why: 'пост, сторис, макет → Рушана', re: /(?<![а-яё])пост(?![а-яё]*(ав|оян|упи))|сторис|stories|макет|баннер|креатив|рилс|reels|публикаци|инстаграм|instagram/i, names: ['Рушана'] },
   { why: 'акция или рассылка → Виктор', re: /акци[яию]|рассылк|промокод|скидк/i, names: ['Виктор'] },
@@ -36,7 +36,8 @@ export function routeFor(text, users) {
     if (!r.re.test(text)) continue;
     const byName = users.find(u => r.names.some(n => first(u.full_name) === n.toLowerCase()));
     const byDept = r.dept && users.filter(u => r.dept.test(u.department)).sort((a, b) => (b.role === 'manager') - (a.role === 'manager'))[0];
-    return { rule: r, user: byDept || byName || null };
+    const next = r.then ? users.find(u => first(u.full_name) === r.then.toLowerCase()) || null : null;
+    return { rule: r, user: byDept || byName || null, next };
   }
   return null;
 }
