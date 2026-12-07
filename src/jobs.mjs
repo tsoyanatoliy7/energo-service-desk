@@ -17,11 +17,25 @@ export async function runJobs(env, { send, fmt }) {
     const lock = await env.DB.prepare('UPDATE bot_jobs SET done_at=? WHERE id=? AND done_at IS NULL').bind(iso(), j.id).run();
     if (!lock.meta.changes) continue;
     let result;
-    try { result = j.kind === 'remind' ? await remind(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'cleanup' ? await cleanup(env, JSON.parse(j.payload)) : { error: 'unknown kind' }; }
+    try { result = j.kind === 'remind' ? await remind(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'cleanup' ? await cleanup(env, JSON.parse(j.payload)) : j.kind === 'task' ? await task(env, JSON.parse(j.payload), { send, fmt }) : { error: 'unknown kind' }; }
     catch (e) { result = { error: String(e?.message || e).slice(0, 200) }; }
     await env.DB.prepare('UPDATE bot_jobs SET result=? WHERE id=?').bind(JSON.stringify(result).slice(0, 2000), j.id).run();
   }
   return jobs.length;
+}
+
+// kind 'task': {chat_id, msg_id, author_id, assignee_id, title, source_text, priority} — задача из сообщения группы,
+// которое бот не увидел (не был админом): карточка в группе с кнопками срока, исполнителю в личку.
+async function task(env, p, { send, fmt }) {
+  const { recordTask } = await import('./autotask.mjs');
+  const { notifyAssignee } = await import('./bot.mjs');
+  const { getUser } = await import('./db.mjs');
+  const { dueChoice } = await import('./rules.mjs');
+  const a = await getUser(env, p.assignee_id);
+  const due = p.due_at || dueChoice('d3');
+  const d = { title: p.title, description: p.description || 'Уточнит исполнитель: что считать готовым', priority: p.priority || 'P2', due_at: due, due_explicit: !!p.due_at, dueText: p.due_at ? fmt(due) : '❓ не указан', author_id: p.author_id, assignee_id: a.tg_id, source_text: p.source_text || null, source_lang: 'ru' };
+  const id = await recordTask(env, p.chat_id, p.msg_id, d, a, { send, notifyAssignee });
+  return { ok: true, ticket: id };
 }
 
 // kind 'cleanup': {chat_id, from, to, keep:[]} — удалить СВОИ сообщения бота в группе в диапазоне id (по просьбе Анатолия).

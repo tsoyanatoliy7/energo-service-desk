@@ -49,8 +49,9 @@ export async function onMyChatMember(env, mcm, { send, tg }) {
     return;
   }
   const dep = guessDepartment(chat.title);
-  await env.DB.prepare(`INSERT INTO tg_groups(chat_id,title,department,active,added_by,created_at) VALUES(?,?,?,1,?,?)
-    ON CONFLICT(chat_id) DO UPDATE SET title=excluded.title, active=1`).bind(chat.id, String(chat.title || '').slice(0, 120), dep, mcm.from.id, iso()).run();
+  // Все группы — с разбором переписки (Анатолий 07.12: бот сам забирает поручения и отправляет по маршруту).
+  await env.DB.prepare(`INSERT INTO tg_groups(chat_id,title,department,active,auto,added_by,created_at) VALUES(?,?,?,1,1,?,?)
+    ON CONFLICT(chat_id) DO UPDATE SET title=excluded.title, active=1, auto=1`).bind(chat.id, String(chat.title || '').slice(0, 120), dep, mcm.from.id, iso()).run();
   const g = await env.DB.prepare('SELECT department FROM tg_groups WHERE chat_id=?').bind(chat.id).first();
   await send(env, chat.id, introText(env, g.department));
 }
@@ -58,7 +59,8 @@ export async function onMyChatMember(env, mcm, { send, tg }) {
 export function introText(env, department) {
   const bot = env.BOT_USERNAME ? '@' + env.BOT_USERNAME : 'бота';
   return `👋 EnerGo Service Desk подключён. Отдел группы: <b>${esc(department)}</b>.\n\n` +
-    `• Поставить задачу: напишите «${bot} Рушана, подготовь пост к акции до пятницы» или ответьте на моё сообщение. Черновик пришлю вам в личку, в группе только итог.\n` +
+    `• Я читаю переписку группы и сам замечаю поручения руководителей: записываю задачу и отправляю исполнителю. Для этого меня нужно сделать <b>администратором группы</b> (права можно все снять).\n` +
+    `• Можно и напрямую: «${bot} Рушана, подготовь пост к акции до пятницы», черновик пришлю в личку.\n` +
     `• Сюда буду писать новые и закрытые задачи отдела и отчёт в 09:00.\n` +
     `• Чтобы получать черновики, один раз нажмите Start в личке с ${bot}.\n` +
     `• Админ может сменить отдел: /dept ${DEPARTMENTS.join(' | ')}`;
@@ -109,11 +111,11 @@ export async function groupNotice(env, t, kind, send) {
   if (!groups.length) return;
   const head = kind === 'new' ? '🆕 Новая задача' : kind === 'closed' ? '✅ Закрыта' : '📌';
   const text = `${head} ${ticketNo(t.id)} · ${esc(t.title)}\nИсполнитель: ${esc(t.assignee_name)}${kind === 'new' ? `\nПоставил: ${esc(t.author_name)}` : ''}`;
-  // Группы с автозадачами (EnerGo Express — группа Анатолия): туда только задачи, которые поставил он сам (решение 07.12).
+  // Группа 24/7 (EnerGo Express — группа Анатолия): туда только задачи, которые поставил он сам (решение 07.12).
   const fromOwner = await isOwner(env, t.author_id);
   for (const g of groups) {
     if (String(g.chat_id) === String(t.group_id)) continue; // в группу-источник карточка уже есть
-    if (g.auto && !fromOwner) continue;
+    if (g.allday && !fromOwner) continue;
     await send(env, g.chat_id, text);
   }
 }

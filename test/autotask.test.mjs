@@ -69,3 +69,18 @@ test('Ответ «готово» исполнителя на карточку �
   await handleUpdate(env, gm(RU, 'готово, выложила', { reply_to_message: { message_id: 1, from: { id: 999, is_bot: true, username: 'EnerGosdbot' }, text: card.text } }));
   assert.equal((await tickets(env))[0].status, 'review');
 });
+
+test('Сверка раз в 5 минут: ИИ не ответил сразу — сверка заводит задачу один раз, без дублей', async () => {
+  let calls = 0;
+  const { env, sent } = await setup(async () => (++calls === 1 ? null : { task: true, confidence: 0.9, assignee: 'Рушана', title: 'Подготовить пост к акции', due: 'завтра', priority: 'P2' }));
+  env.AI = null;
+  const { sweepGroups } = await import('../src/autotask.mjs');
+  const { send, notifyAssignee, fmt } = await import('../src/bot.mjs');
+  await handleUpdate(env, gm(BOSS, 'Рушана, подготовь пост к акции завтра'));
+  assert.equal((await tickets(env)).length, 0, 'ИИ сбой — сразу не создано');
+  const later = Date.now() + 2 * 60e3;
+  assert.equal((await sweepGroups(env, { send, notifyAssignee, fmt }, later)).made, 1);
+  assert.equal((await tickets(env)).length, 1);
+  assert.equal((await sweepGroups(env, { send, notifyAssignee, fmt }, later)).checked, 0, 'повторно не разбирает');
+  assert.equal((await tickets(env)).length, 1);
+});

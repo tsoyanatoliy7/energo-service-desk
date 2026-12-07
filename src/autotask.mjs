@@ -8,7 +8,7 @@ import { iso, ticketNo, getUser, activeUsers, createTicket, getTicket, applyActi
 import { findPeople, parseDue, parsePriority, makeTitle, findStation } from './nlu.mjs';
 import { rosterMatch } from './team.mjs';
 import { dirPerson, deskRole } from './teamdir.mjs';
-import { BOSS, DUE_CHOICES, dueChoice, routeFor, canAssign } from './rules.mjs';
+import { BOSS, DUE_CHOICES, dueChoice, routeFor, canAssign, viaHead } from './rules.mjs';
 
 export const AUTO_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS group_msgs (chat_id INTEGER NOT NULL, msg_id INTEGER NOT NULL, from_id INTEGER, from_name TEXT, text TEXT, reply_to INTEGER, created_at TEXT NOT NULL, PRIMARY KEY (chat_id, msg_id))`,
@@ -18,7 +18,10 @@ export const AUTO_MIGRATIONS = [
   'ALTER TABLE tg_groups ADD COLUMN auto INTEGER NOT NULL DEFAULT 0',
   'ALTER TABLE tg_groups ADD COLUMN allday INTEGER NOT NULL DEFAULT 0',
   'ALTER TABLE tickets ADD COLUMN group_id INTEGER',
-  'ALTER TABLE tickets ADD COLUMN next_assignee INTEGER', // после диагностики задача переходит к нему (станции: Алибек → Озод)
+  'ALTER TABLE tickets ADD COLUMN next_assignee INTEGER',
+  'ALTER TABLE group_msgs ADD COLUMN checked INTEGER NOT NULL DEFAULT 0', // разобрано ИИ (сверка раз в 5 минут добирает пропущенное)
+  'ALTER TABLE group_msgs ADD COLUMN tries INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE group_msgs ADD COLUMN reply_from INTEGER', // после диагностики задача переходит к нему (станции: Алибек → Озод)
 ];
 const esc = s => String(s ?? '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
 const tok = () => [...crypto.getRandomValues(new Uint8Array(6))].map(b => b.toString(16).padStart(2, '0')).join('');
@@ -71,6 +74,19 @@ export async function ensureMember(env, from) {
 const dueRows = token => [DUE_CHOICES.slice(0, 2).map(([c, l]) => ({ text: '🕒 ' + l, callback_data: `g:${token}:du:${c}` })), DUE_CHOICES.slice(2).map(([c, l]) => ({ text: '🕒 ' + l, callback_data: `g:${token}:du:${c}` }))];
 const draftLine = (d, a) => `${esc(a?.full_name || '❓ исполнитель не понятен')} · ${esc(d.title)}\nСрок: ${d.dueText}${d.priority !== 'P2' ? ' · ' + d.priority : ''}`;
 
+/** Записать задачу и показать карточку в группе (срок не указан — кнопки срока). Используется и поручением 'task'. */
+export async function recordTask(env, chatId, msgId, d, assignee, { send, notifyAssignee }, token = tok()) {
+  const id = await createTicket(env, { ...d, group_id: chatId });
+  await env.DB.prepare('UPDATE tickets SET group_id=? WHERE id=?').bind(chatId, id).run();
+  await env.DB.prepare('INSERT INTO group_drafts(token,chat_id,msg_id,author_id,ticket_id,payload,created_at) VALUES(?,?,?,?,?,?,?)').bind(token, chatId, msgId || null, d.author_id, id, JSON.stringify(d), iso()).run();
+  const t = await getTicket(env, id);
+  await send(env, chatId, `✅ Записал ${ticketNo(id)}: ${draftLine(d, assignee)}${d.due_explicit ? '' : '\nСрок не указан, выберите:'}`,
+    { inline_keyboard: [...(d.due_explicit ? [] : dueRows(token)), [{ text: '↩️ Отменить', callback_data: `g:${token}:undo` }, { text: '👤 Другой исполнитель', callback_data: `g:${token}:who` }]] },
+    { extra: msgId ? { reply_parameters: { message_id: msgId, allow_sending_without_reply: true } } : {} });
+  await notifyAssignee(env, t, d.author_id);
+  return id;
+}
+
 /** Сообщение группы в режиме auto. Возвращает true, если бот что-то сделал. */
 export async function onAutoMessage(env, g, msg, { send, tg, notifyAssignee, groupNotice, fmt, submit }) {
   const text = String(msg.text || msg.caption || '').trim();
@@ -78,44 +94,63 @@ export async function onAutoMessage(env, g, msg, { send, tg, notifyAssignee, gro
   if (!text || !author) return false;
   const replyFrom = msg.reply_to_message?.from;
   if (replyFrom && !replyFrom.is_bot) await ensureMember(env, replyFrom);
-  await env.DB.prepare('INSERT OR REPLACE INTO group_msgs(chat_id,msg_id,from_id,from_name,text,reply_to,created_at) VALUES(?,?,?,?,?,?,?)')
-    .bind(msg.chat.id, msg.message_id, author.tg_id, author.full_name, text.slice(0, 1500), msg.reply_to_message?.message_id || null, iso()).run();
+  await env.DB.prepare('INSERT OR REPLACE INTO group_msgs(chat_id,msg_id,from_id,from_name,text,reply_to,reply_from,created_at) VALUES(?,?,?,?,?,?,?,?)')
+    .bind(msg.chat.id, msg.message_id, author.tg_id, author.full_name, text.slice(0, 1500), msg.reply_to_message?.message_id || null, replyFrom && !replyFrom.is_bot ? replyFrom.id : null, iso()).run();
   await env.DB.prepare('DELETE FROM group_msgs WHERE created_at < ?').bind(iso(Date.now() - 864e5)).run();
   // «Готово» исполнителя в ответ на карточку задачи → на проверку.
-  if (await doneFromReply(env, msg, author, text, { send, submit })) return true;
+  if (await doneFromReply(env, msg, author, text, { send, submit })) { await markChecked(env, msg.chat.id, msg.message_id); return true; }
+  return analyzeMsg(env, { chat_id: msg.chat.id, msg_id: msg.message_id, text, reply_from: replyFrom && !replyFrom.is_bot ? replyFrom.id : null }, author, { send, notifyAssignee, fmt });
+}
+
+const markChecked = (env, chat, id) => env.DB.prepare('UPDATE group_msgs SET checked=1 WHERE chat_id=? AND msg_id=?').bind(chat, id).run();
+
+/** Разбор одного сообщения группы: задача или нет. Сразу при получении и повторно при сверке раз в 5 минут. */
+export async function analyzeMsg(env, m, author, { send, notifyAssignee, fmt }) {
+  const done = () => markChecked(env, m.chat_id, m.msg_id).then(() => false);
+  // Без дублей: по этому сообщению уже есть карточка или задача.
+  if (await env.DB.prepare('SELECT 1 FROM group_drafts WHERE chat_id=? AND msg_id=?').bind(m.chat_id, m.msg_id).first()) return done();
+  const text = m.text;
   // Ставят задачи только руководители (опрос Виктора 07.12) — сообщения остальных не разбираем.
-  if (!BOSS.includes(author.role)) return false;
+  if (!BOSS.includes(author.role)) return done();
   const users = (await activeUsers(env)).filter(u => u.tg_id !== author.tg_id);
   const people = findPeople(text, users);
-  const replyPerson = replyFrom && !replyFrom.is_bot && replyFrom.id !== author.tg_id ? await getUser(env, replyFrom.id) : null;
-  if (!looksLikeTask(text, { people, replyToPerson: !!replyPerson, atUser: /@\w{4,}/.test(text) })) return false;
-  const context = ((await env.DB.prepare('SELECT from_name, text FROM group_msgs WHERE chat_id=? AND msg_id<? ORDER BY msg_id DESC LIMIT 8').bind(msg.chat.id, msg.message_id).all()).results || []).reverse();
+  const replyPerson = m.reply_from && m.reply_from !== author.tg_id ? await getUser(env, m.reply_from) : null;
+  if (!looksLikeTask(text, { people, replyToPerson: !!replyPerson, atUser: /@\w{4,}/.test(text) })) return done();
+  const context = ((await env.DB.prepare('SELECT from_name, text FROM group_msgs WHERE chat_id=? AND msg_id<? ORDER BY msg_id DESC LIMIT 8').bind(m.chat_id, m.msg_id).all()).results || []).reverse();
   const ai = await classify(env, { text, author: author.full_name, context, names: users.map(u => u.full_name) });
-  if (!ai?.task || ai.confidence < 0.5) return false;
+  if (!ai) { await env.DB.prepare('UPDATE group_msgs SET tries=tries+1 WHERE chat_id=? AND msg_id=?').bind(m.chat_id, m.msg_id).run(); return false; } // ИИ не ответил — повторит сверка
+  if (!ai.task || ai.confidence < 0.5) return done();
   const rt = routeFor(text, users);
   let assignee = (ai.assignee && findPeople(ai.assignee, users)[0]?.user) || people[0]?.user || replyPerson || rt?.user || null;
+  if (assignee && !(await canAssign(env, author, assignee))) return done(); // вышестоящему задачи не ставим (иерархия)
+  // Сотруднику чужого отдела — через руководителя (он примет или передаст).
+  let hint = '';
+  const head = assignee && await viaHead(env, author, assignee, users);
+  if (head) { hint = `\nПредложено передать: ${assignee.full_name}`; assignee = head; }
   const due = parseDue(ai.due ? ai.due + ' ' + text : text);
-  const d = { title: ai.title || makeTitle(text, people), description: 'Уточнит исполнитель: что считать готовым', priority: parsePriority(text) !== 'P2' ? parsePriority(text) : ai.priority,
+  const d = { title: ai.title || makeTitle(text, people), description: 'Уточнит исполнитель: что считать готовым' + hint, priority: parsePriority(text) !== 'P2' ? parsePriority(text) : ai.priority,
     due_at: due.due, due_explicit: due.explicit, dueText: due.explicit ? fmt(due.due) : '❓ не указан', author_id: author.tg_id, assignee_id: assignee?.tg_id || null, next_assignee: rt?.next && assignee?.tg_id === rt.user?.tg_id ? rt.next.tg_id : null, source_text: text, source_lang: 'ru', station: findStation(text) };
-  if (assignee && !(await canAssign(env, author, assignee))) return false; // вышестоящему задачи не ставим (иерархия)
+  await markChecked(env, m.chat_id, m.msg_id);
   const token = tok();
   const sure = ai.confidence >= 0.75 && assignee && BOSS.includes(author.role);
-  if (sure) {
-    const id = await createTicket(env, { ...d, group_id: msg.chat.id });
-    await env.DB.prepare('UPDATE tickets SET group_id=? WHERE id=?').bind(msg.chat.id, id).run();
-    await env.DB.prepare('INSERT INTO group_drafts(token,chat_id,msg_id,author_id,ticket_id,payload,created_at) VALUES(?,?,?,?,?,?,?)').bind(token, msg.chat.id, msg.message_id, author.tg_id, id, JSON.stringify(d), iso()).run();
-    const t = await getTicket(env, id);
-    await send(env, msg.chat.id, `✅ Записал ${ticketNo(id)}: ${draftLine(d, assignee)}`,
-      { inline_keyboard: [...(d.due_explicit ? [] : dueRows(token)), [{ text: '↩️ Отменить', callback_data: `g:${token}:undo` }, { text: '👤 Другой исполнитель', callback_data: `g:${token}:who` }]] },
-      { extra: { reply_parameters: { message_id: msg.message_id, allow_sending_without_reply: true } } });
-    await notifyAssignee(env, t, author.tg_id);
-    return true;
-  }
-  await env.DB.prepare('INSERT INTO group_drafts(token,chat_id,msg_id,author_id,payload,created_at) VALUES(?,?,?,?,?,?)').bind(token, msg.chat.id, msg.message_id, author.tg_id, JSON.stringify(d), iso()).run();
-  await send(env, msg.chat.id, `📝 Похоже на задачу: ${draftLine(d, assignee)}`,
+  if (sure) { await recordTask(env, m.chat_id, m.msg_id, d, assignee, { send, notifyAssignee }, token); return true; }
+  await env.DB.prepare('INSERT INTO group_drafts(token,chat_id,msg_id,author_id,payload,created_at) VALUES(?,?,?,?,?,?)').bind(token, m.chat_id, m.msg_id, author.tg_id, JSON.stringify(d), iso()).run();
+  await send(env, m.chat_id, `📝 Похоже на задачу: ${draftLine(d, assignee)}`,
     { inline_keyboard: [...(d.due_explicit ? [] : dueRows(token)), [{ text: '✅ Создать', callback_data: `g:${token}:ok` }, { text: '👤 Исполнитель', callback_data: `g:${token}:who` }, { text: '✖ Не задача', callback_data: `g:${token}:no` }]] },
-    { extra: { disable_notification: true, reply_parameters: { message_id: msg.message_id, allow_sending_without_reply: true } } });
+    { extra: { disable_notification: true, reply_parameters: { message_id: m.msg_id, allow_sending_without_reply: true } } });
   return true;
+}
+
+/** Сверка раз в 5 минут (Анатолий 07.12): добрать сообщения, которые не разобрали сразу (ИИ не ответил, сбой). */
+export async function sweepGroups(env, deps, now = Date.now()) {
+  const rows = (await env.DB.prepare('SELECT * FROM group_msgs WHERE checked=0 AND tries<3 AND created_at<? ORDER BY created_at LIMIT 10').bind(iso(now - 60e3)).all().catch(() => null))?.results || [];
+  let made = 0;
+  for (const r of rows) {
+    const author = await getUser(env, r.from_id);
+    if (!author) { await markChecked(env, r.chat_id, r.msg_id); continue; }
+    if (await analyzeMsg(env, r, author, deps)) made++;
+  }
+  return { checked: rows.length, made };
 }
 
 // Исполнитель ответил «готово / сделал» на карточку своей задачи в группе → «на проверке».

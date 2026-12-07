@@ -5,6 +5,7 @@ import { send, reportText, fmt, notifyAssignee } from './bot.mjs';
 import { activeGroups } from './groups.mjs';
 import { syncDir } from './teamdir.mjs';
 import { escalators, isOwner } from './review.mjs';
+import { sweepGroups } from './autotask.mjs';
 
 const H = 3600e3;
 const esc = s => String(s ?? '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
@@ -82,6 +83,7 @@ export async function chase(env, now = Date.now()) {
 export async function hourly(env, now = Date.now()) {
   await syncDir(env).catch(e => console.error('teamdir', e?.message || e)); // роли и отделы из справочника сайта
   const chased = await chase(env, now);
+  const swept = await sweepGroups(env, { send, notifyAssignee, fmt }, now).catch(e => (console.error('sweep', e?.message || e), null));
   const alldaySet = new Set(((await env.DB.prepare('SELECT chat_id FROM tg_groups WHERE allday=1 AND active=1').all().catch(() => null))?.results || []).map(r => String(r.chat_id)));
   // 1) За час до срока — одно напоминание.
   const soon = (await env.DB.prepare(`SELECT t.* FROM tickets t WHERE t.status IN ('new','in_progress','blocked') AND t.due_at > ? AND t.due_at <= ?`)
@@ -100,14 +102,14 @@ export async function hourly(env, now = Date.now()) {
   }
   // 3) Чистка служебного.
   await env.DB.prepare('DELETE FROM processed_updates WHERE created_at < ?').bind(iso(now - 7 * 864e5)).run();
-  return { soon: soon.length, late: late.length, ...chased };
+  return { soon: soon.length, late: late.length, swept, ...chased };
 }
 
 export async function reports(env, weekly) {
   const bosses = (await env.DB.prepare("SELECT * FROM users WHERE role IN ('admin','director','manager')").all()).results || [];
   for (const u of bosses) await send(env, u.tg_id, await reportText(env, u, weekly), undefined, { kind: weekly ? 'weekly' : 'daily' });
   if (env.REPORT_CHAT_ID) await send(env, env.REPORT_CHAT_ID, await reportText(env, { role: 'admin' }, weekly));
-  for (const g of (await activeGroups(env)).filter(g => !g.auto)) await send(env, g.chat_id, await reportText(env, g.department === 'Руководство' ? { role: 'admin' } : { role: 'manager', department: g.department }, weekly));
+  for (const g of (await activeGroups(env)).filter(g => !g.allday)) await send(env, g.chat_id, await reportText(env, g.department === 'Руководство' ? { role: 'admin' } : { role: 'manager', department: g.department }, weekly));
   if (!weekly) await personal(env);
 }
 

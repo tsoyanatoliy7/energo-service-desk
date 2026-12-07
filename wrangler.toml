@@ -20,7 +20,7 @@ database_id = "25162fac-bd45-4ae3-9604-6c5b817bc392"
 binding = "AI"
 
 [triggers]
-crons = ["*/15 * * * *", "0 4 * * *", "10 4 * * MON"]
+crons = ["*/5 * * * *", "0 4 * * *", "10 4 * * MON"]
 
 # Боевой Worker (решение Анатолия 04.12.2026): npx wrangler deploy --env production
 [env.production]
@@ -46,7 +46,7 @@ database_id = "23ca708d-fa24-4c32-bca4-fee525461626"
 binding = "AI"
 
 [env.production.triggers]
-crons = ["*/15 * * * *", "0 4 * * *", "10 4 * * MON"]
+crons = ["*/5 * * * *", "0 4 * * *", "10 4 * * MON"]
 
 # KV сайта energoexpress.uz (воркер energo-express-analytics-staging-v10): только одноразовые пропуски desk:pass:*
 [[env.production.kv_namespaces]]

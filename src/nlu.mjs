@@ -27,7 +27,13 @@ export function nameStems(u) {
 export function findPeople(text, users) {
   const words = [...norm(text).matchAll(/[a-zа-яўқғҳʻ'@]+/gi)].map(m => ({ w: m[0].replace(/^@/, ''), i: m.index }));
   const hits = [];
+  // @ник в Telegram (с цифрами: @vmamedov19) — точное совпадение с username.
+  for (const m of String(text).matchAll(/@([A-Za-z0-9_]{4,})/g)) {
+    const u = users.find(x => x.username && x.username.toLowerCase() === m[1].toLowerCase());
+    if (u && !hits.some(h => h.user.tg_id === u.tg_id)) hits.push({ user: u, i: m.index });
+  }
   for (const u of users) {
+    if (hits.some(h => h.user.tg_id === u.tg_id)) continue;
     for (const st of nameStems(u)) {
       const w = words.find(x => x.w === st || (x.w.startsWith(st) && x.w.length - st.length <= 3 && st.length >= 4));
       if (w) { hits.push({ user: u, i: w.i }); break; }
