@@ -64,3 +64,29 @@ export async function logout(req, env) {
   if (token) { await schema(env); await env.DB.prepare('DELETE FROM web_sessions WHERE token_hash=?').bind(await sha(token)).run(); }
   return 'sd_session=; Path=/desk; HttpOnly; Secure; SameSite=Strict; Max-Age=0';
 }
+
+// Вход для тех, кто вошёл на energoexpress.uz и привязал Telegram в EnerGoDoc (сайт: src/desk-pass.mjs,
+// KV DATA desk:pass:<sha256(pass)> на 60 с). Пускаем, только если этот Telegram ID — admin в базе бота
+// (или указан в ADMIN_TELEGRAM_ID: тогда заводим его как admin, чтобы не ждать /start).
+export async function siteLogin(env, pass) {
+  if (!env.SITE_DATA || !/^[0-9a-f]{64}$/.test(String(pass || ''))) return { status: 'bad' };
+  const key = 'desk:pass:' + await sha(pass);
+  const v = await env.SITE_DATA.get(key, 'json').catch(() => null);
+  if (!v?.tgId) return { status: 'bad' };
+  await env.SITE_DATA.delete(key);
+  if (!(Date.now() - (v.at || 0) < 120e3)) return { status: 'bad' };
+  const tgId = Number(v.tgId);
+  let u = await env.DB.prepare('SELECT role FROM users WHERE tg_id=?').bind(tgId).first();
+  const listed = String(env.ADMIN_TELEGRAM_ID || '').split(',').map(s => s.trim()).includes(String(tgId));
+  if (!u && listed) {
+    await env.DB.prepare("INSERT OR IGNORE INTO users(tg_id,full_name,username,role,department,created_at) VALUES(?,?,?,?,?,?)")
+      .bind(tgId, String(v.name || v.email || tgId).slice(0, 60), null, 'admin', 'Руководство', iso()).run();
+    u = { role: 'admin' };
+  }
+  if (u?.role !== 'admin') return { status: 'not_admin' };
+  await schema(env);
+  const token = rnd(32);
+  await env.DB.prepare('INSERT INTO web_sessions(token_hash,tg_id,expires_at,created_at) VALUES(?,?,?,?)')
+    .bind(await sha(token), tgId, iso(Date.now() + SESSION_TTL), iso()).run();
+  return { status: 'ok', cookie: `sd_session=${token}; Path=/desk; HttpOnly; Secure; SameSite=Strict; Max-Age=${SESSION_TTL / 1000}` };
+}

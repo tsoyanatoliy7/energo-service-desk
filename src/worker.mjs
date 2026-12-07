@@ -5,10 +5,10 @@ import { ensureSchema } from './db.mjs';
 import { handleUpdate, tg } from './bot.mjs';
 import { handleAdminApi, authorized } from './admin.mjs';
 import { scheduled } from './cron.mjs';
-import { startLogin, pollLogin, logout } from './tglogin.mjs';
+import { startLogin, pollLogin, logout, siteLogin } from './tglogin.mjs';
 import ADMIN_HTML from './admin.html';
 
-export const VERSION = 'v8.3';
+export const VERSION = 'v8.4';
 
 export async function webhookSecret(env) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(env.BOT_TOKEN) + ':energo-service-desk'));
@@ -65,6 +65,11 @@ export default {
         const b = await req.json().catch(() => ({}));
         const r = await pollLogin(env, b.nonce, b.poll);
         return Response.json({ status: r.status }, { headers: { 'cache-control': 'no-store', ...(r.cookie ? { 'set-cookie': r.cookie } : {}) } });
+      }
+      if (p === '/desk/auth/site' && req.method === 'GET') {
+        const r = await siteLogin(env, url.searchParams.get('p'));
+        const to = r.status === 'ok' ? '/desk' : r.status === 'not_admin' ? '/desk?site=notadmin' : '/desk?site=bad';
+        return new Response(null, { status: 303, headers: { location: to, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', ...(r.cookie ? { 'set-cookie': r.cookie } : {}) } });
       }
       if (p === '/desk/auth/logout' && req.method === 'POST') return Response.json({ ok: true }, { headers: { 'set-cookie': await logout(req, env) } });
       if (p === '/desk') return new Response(ADMIN_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY' } });

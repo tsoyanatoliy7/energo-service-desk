@@ -43,3 +43,8 @@ binding = "AI"
 
 [env.production.triggers]
 crons = ["0 * * * *", "0 13 * * *", "10 4 * * MON"]
+
+# KV сайта energoexpress.uz (воркер energo-express-analytics-staging-v10): только одноразовые пропуски desk:pass:*
+[[env.production.kv_namespaces]]
+binding = "SITE_DATA"
+id = "e3cca9d77f334106a8265fdb017204b8"

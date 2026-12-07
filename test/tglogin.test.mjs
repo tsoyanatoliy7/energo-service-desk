@@ -47,3 +47,24 @@ test('Заголовки Cloudflare Access больше не дают досту
   const req = new Request('https://x/desk/api/state', { headers: { 'cf-access-authenticated-user-email': 'boss@energo.uz', 'cf-access-jwt-assertion': 'a.b.c' } });
   assert.equal(await authorized(req, env), null);
 });
+
+import { siteLogin, sha } from '../src/tglogin.mjs';
+const kvMap = () => { const m = new Map(); return { _m: m, get: async (k, t) => { const v = m.get(k); return v == null ? null : t === 'json' ? JSON.parse(v) : v; }, delete: async k => m.delete(k), put: async (k, v) => m.set(k, v) }; };
+async function putPass(kv, tgId) { const p = 'ab'.repeat(32); await kv.put('desk:pass:' + await sha(p), JSON.stringify({ tgId, email: 'x@y.z', name: 'Виктор', at: Date.now() })); return p; }
+
+test('Вход через сайт (привязка в Doc): admin входит сразу, пропуск одноразовый', async () => {
+  const { env } = await setup(); env.SITE_DATA = kvMap();
+  const p = await putPass(env.SITE_DATA, 1);
+  const r = await siteLogin(env, p);
+  assert.equal(r.status, 'ok');
+  assert.deepEqual(await authorized(cookieReq(r.cookie), env), { by: 'tg:1', tg_id: 1 });
+  assert.equal((await siteLogin(env, p)).status, 'bad');
+});
+test('Вход через сайт: не админ — отказ; админ из ADMIN_TELEGRAM_ID без /start — заводим и пускаем', async () => {
+  const { env } = await setup(); env.SITE_DATA = kvMap();
+  assert.equal((await siteLogin(env, await putPass(env.SITE_DATA, 9))).status, 'not_admin');
+  env.ADMIN_TELEGRAM_ID = '1,6928486981';
+  assert.equal((await siteLogin(env, await putPass(env.SITE_DATA, 6928486981))).status, 'ok');
+  assert.equal((await env.DB.prepare('SELECT role FROM users WHERE tg_id=6928486981').first()).role, 'admin');
+  assert.equal((await siteLogin(env, 'zz')).status, 'bad');
+});
