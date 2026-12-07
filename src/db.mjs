@@ -23,6 +23,9 @@ let ready = false;
 export async function ensureSchema(env) {
   if (ready) return;
   for (const sql of SCHEMA) await env.DB.prepare(sql).run();
+  const { AUTO_SCHEMA, AUTO_MIGRATIONS } = await import('./autotask.mjs');
+  for (const sql of AUTO_SCHEMA) await env.DB.prepare(sql).run();
+  for (const sql of AUTO_MIGRATIONS) await env.DB.prepare(sql).run().catch(() => {}); // колонка уже есть
   const c = await env.DB.prepare('SELECT COUNT(*) AS n FROM stations').first();
   // Один batch вместо 109 отдельных запросов: на бесплатном тарифе лимит 50 подзапросов на вызов.
   if (!c || c.n < STATIONS.length) {

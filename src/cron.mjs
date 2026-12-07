@@ -19,6 +19,9 @@ async function bosses(env, t) {
 // Бот ведёт задачу: доставляет, ждёт, что её возьмут, напоминает и эскалирует.
 export async function chase(env, now = Date.now()) {
   const out = { delivered: 0, nudged: 0, escalated: 0, review: 0 };
+  // Группы 24/7 (решение Анатолия 07.12: «EnerGo Express» работает круглосуточно): их задачи без ночной тишины.
+  const allday = new Set(((await env.DB.prepare('SELECT chat_id FROM tg_groups WHERE allday=1 AND active=1').all().catch(() => null))?.results || []).map(r => String(r.chat_id)));
+  const awake = t => workHours(now) || allday.has(String(t.group_id));
   const open = (await env.DB.prepare(`${withNames} WHERE t.status IN ('new','review') AND t.assignee_id<>t.author_id`).all()).results || [];
   for (const t of open) {
     const age = now - new Date(t.created_at).getTime();
@@ -30,7 +33,7 @@ export async function chase(env, now = Date.now()) {
         if (r?.ok) out.delivered++;
         continue;
       }
-      if (!workHours(now)) continue;
+      if (!awake(t)) continue;
       // 2) Не взял за час — напоминание исполнителю (раз в 2 часа).
       const nl = await lastSent(env, t.id, 'nudge');
       if (age >= H && (!nl || now - new Date(nl).getTime() >= 2 * H - 60e3)) {
@@ -43,7 +46,7 @@ export async function chase(env, now = Date.now()) {
         for (const id of await bosses(env, t)) await send(env, id, `🚨 ${esc(t.assignee_name)} не взял(а) задачу ${ticketNo(t.id)} за ${Math.floor(age / H)} ч.\n${esc(t.title)}\nСрок: ${fmt(t.due_at)}. Свяжитесь или переназначьте.`, undefined, { ticket_id: t.id, kind: 'escalate_new' });
         out.escalated++;
       }
-    } else if (workHours(now)) {
+    } else if (awake(t)) {
       // 4) Висит на проверке больше 24 часов — напомнить постановщику.
       const since = new Date(t.updated_at).getTime(), rl = await lastSent(env, t.id, 'review_wait');
       if (now - since >= 24 * H && (!rl || now - new Date(rl).getTime() >= 24 * H - 60e3)) {
@@ -54,10 +57,10 @@ export async function chase(env, now = Date.now()) {
     }
   }
   // 5) Просрочено — один раз сообщить постановщику и руководителю отдела.
-  if (workHours(now)) {
+  {
     const late = (await env.DB.prepare(`${withNames} WHERE t.status IN ('new','in_progress','blocked') AND t.due_at <= ?`).bind(iso(now)).all()).results || [];
     for (const t of late) {
-      if (await lastSent(env, t.id, 'escalate_late')) continue;
+      if (!awake(t) || await lastSent(env, t.id, 'escalate_late')) continue;
       const to = (await bosses(env, t)).filter(id => id !== t.assignee_id);
       for (const id of to) await send(env, id, `🚨 Просрочена ${ticketNo(t.id)} · ${esc(t.title)}\nИсполнитель: ${esc(t.assignee_name)}, срок был ${fmt(t.due_at)}${t.status === 'blocked' && t.block_reason ? `\nБлокер: ${esc(t.block_reason)}` : ''}`, undefined, { ticket_id: t.id, kind: 'escalate_late' });
       if (to.length) out.escalated++;
@@ -68,6 +71,7 @@ export async function chase(env, now = Date.now()) {
 
 export async function hourly(env, now = Date.now()) {
   const chased = await chase(env, now);
+  const alldaySet = new Set(((await env.DB.prepare('SELECT chat_id FROM tg_groups WHERE allday=1 AND active=1').all().catch(() => null))?.results || []).map(r => String(r.chat_id)));
   // 1) За час до срока — одно напоминание.
   const soon = (await env.DB.prepare(`SELECT t.* FROM tickets t WHERE t.status IN ('new','in_progress','blocked') AND t.due_at > ? AND t.due_at <= ?`)
     .bind(iso(now), iso(now + 3600e3)).all()).results || [];
@@ -79,7 +83,7 @@ export async function hourly(env, now = Date.now()) {
   const late = (await env.DB.prepare(`SELECT t.* FROM tickets t WHERE t.status IN ('new','in_progress','blocked') AND t.due_at <= ?`).bind(iso(now)).all()).results || [];
   for (const t of late) {
     const last = await env.DB.prepare(`SELECT MAX(created_at) AS m FROM notifications WHERE ticket_id=? AND kind='overdue' AND status='sent'`).bind(t.id).first();
-    if (workHours(now) && (!last?.m || now - new Date(last.m).getTime() >= 24 * 3600e3 - 60e3)) {
+    if ((workHours(now) || alldaySet.has(String(t.group_id))) && (!last?.m || now - new Date(last.m).getTime() >= 24 * 3600e3 - 60e3)) {
       await send(env, t.assignee_id, `⚠️ Просрочено: ${ticketNo(t.id)} · ${esc(t.title)}\nСрок был ${fmt(t.due_at)}. Напишите «По ${ticketNo(t.id)} …», что мешает, или отправьте на проверку.`, undefined, { ticket_id: t.id, kind: 'overdue' });
     }
   }

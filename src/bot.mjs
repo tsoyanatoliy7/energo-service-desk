@@ -1,5 +1,6 @@
 import { onMyChatMember, onGroupMessage, groupNotice } from './groups.mjs';
 import { isPayment, handlePayment } from './payments.mjs';
+import { onGroupCallback } from './autotask.mjs';
 import { hideRe, mentions, hiddenForChat, scrubMessage } from './hidden.mjs';
 import { rosterMatch } from './team.mjs';
 import { confirmLogin } from './tglogin.mjs';
@@ -37,9 +38,9 @@ export async function send(env, chatId, text, markup, meta) {
     if (text == null) return { ok: true, hidden: true };
     if (markup?.inline_keyboard) markup = { inline_keyboard: markup.inline_keyboard.map(r => r.filter(b => !mentions(b.text, hide))).filter(r => r.length) };
   }
-  try { res = await tg(env, 'sendMessage', { chat_id: chatId, text, parse_mode: 'HTML', disable_web_page_preview: true, ...(markup ? { reply_markup: markup } : {}) }); }
+  try { res = await tg(env, 'sendMessage', { chat_id: chatId, text, parse_mode: 'HTML', disable_web_page_preview: true, ...(markup ? { reply_markup: markup } : {}), ...(meta?.extra || {}) }); }
   catch (e) { res = { ok: false, description: String(e) }; }
-  if (meta) {
+  if (meta?.kind) {
     await env.DB.prepare('INSERT INTO notifications(ticket_id,tg_id,kind,status,error,created_at) VALUES(?,?,?,?,?,?)')
       .bind(meta.ticket_id ?? null, chatId, meta.kind, res?.ok ? 'sent' : 'failed', res?.ok ? null : String(res?.description || 'error').slice(0, 200), iso()).run();
   }
@@ -277,7 +278,8 @@ export async function handleUpdate(env, upd) {
   const from = upd.message?.from || upd.callback_query?.from;
   if (!from || from.is_bot) return;
   const chatType = upd.message?.chat?.type || upd.callback_query?.message?.chat?.type;
-  if (upd.message && (chatType === 'group' || chatType === 'supergroup')) return onGroupMessage(env, upd.message, { send, tg, handleText });
+  if (upd.message && (chatType === 'group' || chatType === 'supergroup')) return onGroupMessage(env, upd.message, { send, tg, handleText, notifyAssignee, fmt });
+  if (upd.callback_query && (chatType === 'group' || chatType === 'supergroup')) return onGroupCallback(env, upd.callback_query, { tg, notifyAssignee, fmt });
   if (chatType && chatType !== 'private') return;
   let u = await getUser(env, from.id);
   if (!u) {

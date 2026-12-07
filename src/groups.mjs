@@ -1,3 +1,4 @@
+import { onAutoMessage } from './autotask.mjs';
 // Бот в рабочих группах Telegram (решение Анатолия 07.12.2026: сначала маркетинг, потом другие группы,
 // в конце — группы с клиентами). Группа привязана к отделу:
 //  • подключает бота только админ Service Desk (иначе бот выходит из группы);
@@ -62,7 +63,7 @@ export function introText(env, department) {
 }
 
 // Сообщение в группе. Возвращает true, если обработано.
-export async function onGroupMessage(env, msg, { send, tg, handleText }) {
+export async function onGroupMessage(env, msg, { send, tg, handleText, notifyAssignee, fmt }) {
   const chat = msg.chat, from = msg.from, text0 = (msg.text || msg.caption || '').trim();
   const g = await env.DB.prepare('SELECT * FROM tg_groups WHERE chat_id=? AND active=1').bind(chat.id).first();
   if (!g) return true;
@@ -80,7 +81,11 @@ export async function onGroupMessage(env, msg, { send, tg, handleText }) {
     await send(env, chat.id, `Готово: группа привязана к отделу «${esc(d)}».`);
     return true;
   }
-  if (!mention && !reply) return true; // обычную переписку группы бот не читает и не хранит
+  if (!mention && (!reply || g.auto)) {
+    // Группы в режиме auto (решение Анатолия 07.12): бот сам находит задачи в переписке.
+    if (g.auto) await onAutoMessage(env, g, msg, { send, tg, notifyAssignee, fmt }).catch(e => console.error('auto', e?.stack || e));
+    return true; // в остальных группах обычную переписку бот не читает и не хранит
+  }
   const text = text0.replace(new RegExp('@' + bot, 'ig'), '').replace(/^\/\w+(@\w+)?/, '').trim();
   if (!u || u.role === 'pending') {
     await send(env, chat.id, `${esc(from.first_name || '')}, вы ещё не в Service Desk. Нажмите Start в личке с @${esc(env.BOT_USERNAME)}, руководитель подтвердит доступ.`);
@@ -102,5 +107,5 @@ export async function groupNotice(env, t, kind, send) {
   if (!groups.length) return;
   const head = kind === 'new' ? '🆕 Новая задача' : kind === 'closed' ? '✅ Закрыта' : '📌';
   const text = `${head} ${ticketNo(t.id)} · ${esc(t.title)}\nИсполнитель: ${esc(t.assignee_name)}${kind === 'new' ? `\nПоставил: ${esc(t.author_name)}` : ''}`;
-  for (const g of groups) await send(env, g.chat_id, text);
+  for (const g of groups) if (String(g.chat_id) !== String(t.group_id)) await send(env, g.chat_id, text); // в группу-источник карточка уже есть
 }
