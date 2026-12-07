@@ -35,6 +35,14 @@ export function ticketText(t) {
   const od = t.status !== 'closed' && t.status !== 'review' && new Date(t.due_at).getTime() < Date.now();
   return `🎫 <b>${ticketNo(t.id)}</b> · ${esc(t.title)}\nСтатус: ${STATUS_RU[t.status]}${od ? ' · ⚠️ просрочено' : ''}\nПриоритет: ${t.priority}\nИсполнитель: ${esc(t.assignee_name)} (${esc(t.assignee_department)})\nСрок: ${fmt(t.due_at)}${t.station ? `\nСтанция: ${esc(t.station)}` : ''}${t.block_reason && t.status === 'blocked' ? `\nБлокер: ${esc(t.block_reason)}` : ''}\nПостановщик: ${esc(t.author_name)}\n\nРезультат: ${esc(t.description)}`;
 }
+const EV_RU = { created: 'Поставлена', take: 'Взял(а) в работу', block: 'Блокер', unblock: 'Снят блокер', review: 'Сдал(а) на проверку', accept: 'Принята, закрыта', return: 'Возвращена в работу' };
+// История задачи: кто и когда поставил, взял, сдал, закрыл.
+export async function historyText(env, id) {
+  const ev = (await env.DB.prepare('SELECT event_type, created_at FROM events WHERE ticket_id=? ORDER BY id').bind(id).all()).results || [];
+  const rows = ev.filter(e => EV_RU[e.event_type]).map(e => `${fmt(e.created_at)} · ${EV_RU[e.event_type]}`);
+  return rows.length ? '\n\n🕒 История:\n' + rows.join('\n') : '';
+}
+export async function cardText(env, t) { return ticketText(t) + await historyText(env, t.id); }
 function ticketButtons(u, t) {
   const b = [];
   const mine = u.tg_id === t.assignee_id, boss = u.role === 'admin' || (u.role === 'manager' && (u.department === t.assignee_department || u.tg_id === t.author_id));
@@ -84,11 +92,15 @@ async function showDraft(env, chatId, d, users, note) {
   await send(env, chatId, (note ? note + '\n\n' : '') + draftText(d, users) + (d.assignee_id ? '\n\nПоправить: «Исполнитель …», «Срок завтра 12:00», «Приоритет P1».' : '\n\nКому поставить?'), kb(rows));
 }
 
-async function notifyAssignee(env, t, actorId) {
-  if (t.assignee_id !== actorId) await send(env, t.assignee_id, '🆕 Вам задача\n\n' + ticketText(t), kb([[['▶️ Взять', `t:${t.id}:take`]]]), { ticket_id: t.id, kind: 'assigned' });
+export async function notifyAssignee(env, t, actorId, prefix = '🆕 Вам задача', warn = true) {
+  if (t.assignee_id === actorId) return { ok: true, self: true };
+  const r = await send(env, t.assignee_id, prefix + '\n\n' + ticketText(t), kb([[['▶️ Взять в работу', `t:${t.id}:take`]]]), { ticket_id: t.id, kind: 'assigned' });
+  if (!r?.ok && warn) await send(env, t.author_id, `⚠️ ${ticketNo(t.id)} не доставлена: ${esc(t.assignee_name)} ещё не открыл(а) бота @${esc(env.BOT_USERNAME || '')}. Попросите нажать Start: задача придёт автоматически.`, undefined, { ticket_id: t.id, kind: 'undelivered' });
+  return r;
 }
-async function notifyAfterAction(env, t, actor, action) {
+export async function notifyAfterAction(env, t, actor, action) {
   if (action === 'accept') await groupNotice(env, t, 'closed', send);
+  if (['take', 'unblock'].includes(action) && t.author_id !== actor.tg_id) await send(env, t.author_id, `▶️ ${esc(actor.full_name)} ${action === 'take' ? 'взял(а) в работу' : 'снял(а) блокер'}: ${ticketNo(t.id)} · ${esc(t.title)}\nСрок: ${fmt(t.due_at)}`, undefined, { ticket_id: t.id, kind: action });
   if (action === 'review' && t.author_id !== actor.tg_id) await send(env, t.author_id, `📨 ${ticketNo(t.id)} на проверке\n\n` + ticketText(t), ticketButtons({ tg_id: t.author_id, role: 'manager', department: t.assignee_department }, t), { ticket_id: t.id, kind: 'review' });
   if (action === 'block' && t.author_id !== actor.tg_id) await send(env, t.author_id, `⛔ ${ticketNo(t.id)}: блокер\n${esc(t.block_reason)}`, undefined, { ticket_id: t.id, kind: 'blocked' });
   if (['accept', 'return'].includes(action) && t.assignee_id !== actor.tg_id) await send(env, t.assignee_id, `${action === 'accept' ? '✔️ Принято' : '↩️ Возвращено в работу'}: ${ticketNo(t.id)} ${esc(t.title)}`, undefined, { ticket_id: t.id, kind: action });
@@ -154,7 +166,7 @@ async function handleText(env, u, chatId, text) {
     const r = await applyAction(env, u, t.id, it.kind === 'ticket_block' ? 'block' : 'review', text);
     if (!r.ok) { await addEvent(env, t.id, u.tg_id, 'note', text); return send(env, chatId, `${r.error}. Сообщение записал в журнал ${ticketNo(t.id)}.`); }
     await notifyAfterAction(env, r.ticket, u, it.kind === 'ticket_block' ? 'block' : 'review');
-    return send(env, chatId, `${ticketNo(t.id)}: ${r.text}.\n\n` + ticketText(r.ticket));
+    return send(env, chatId, `${ticketNo(t.id)}: ${r.text}.\n\n` + await cardText(env, r.ticket));
   }
   // Создание задачи
   const lang = detectLang(text);
@@ -215,9 +227,10 @@ async function handleCallback(env, u, cq) {
     const id = await createTicket(env, { ...d, source_lang: d.lang, source_text: d.lang !== 'ru' || d.source_text ? d.source_text : null });
     const t = await getTicket(env, id);
     await dropButtons(); await ack('Создано');
-    await notifyAssignee(env, t, u.tg_id);
+    const nr = await notifyAssignee(env, t, u.tg_id, '🆕 Вам задача', false);
     await groupNotice(env, t, 'new', send);
-    return send(env, chatId, `✅ Создал ${ticketNo(id)}.\n\n` + ticketText(t), ticketButtons(u, t));
+    const how = nr.self ? '' : nr.ok ? `, отправил: ${esc(t.assignee_name)}` : `.\n⚠️ Не доставил: ${esc(t.assignee_name)} ещё не открыл(а) бота @${esc(env.BOT_USERNAME || '')}. Попросите нажать Start, задача придёт автоматически`;
+    return send(env, chatId, `✅ Создал ${ticketNo(id)}${how}.\n\n` + await cardText(env, t), ticketButtons(u, t));
   }
   m = data.match(/^t:(\d+):(\w+)$/);
   if (m) {
@@ -226,7 +239,7 @@ async function handleCallback(env, u, cq) {
     if (!r.ok) return ack(r.error);
     await dropButtons(); await ack('Готово');
     await notifyAfterAction(env, r.ticket, u, m[2]);
-    return send(env, chatId, `${ticketNo(r.ticket.id)}: ${r.text}.\n\n` + ticketText(r.ticket), ticketButtons(u, r.ticket));
+    return send(env, chatId, `${ticketNo(r.ticket.id)}: ${r.text}.\n\n` + await cardText(env, r.ticket), ticketButtons(u, r.ticket));
   }
   m = data.match(/^ap:(\d+)$/);
   if (m && u.role === 'admin') {

@@ -95,12 +95,13 @@ test('жизненный цикл: взять → блокер → на пров
 
 test('просрочки, напоминания и вопрос «А ты напоминал?» в контексте', async () => {
   const { env, sent } = await setup();
-  const past = new Date(Date.now() - 5 * 3600e3).toISOString(), now = new Date().toISOString();
+  const NOW = Date.UTC(2026, 11, 7, 6, 0); // 11:00 Ташкент
+  const past = new Date(NOW - 5 * 3600e3).toISOString(), now = new Date(NOW).toISOString();
   for (const [title, who] of [['Проверить EnerGo 1', 2], ['Проверить EnerGo 2', 3]])
     await env.DB.prepare(`INSERT INTO tickets(title,description,priority,due_at,author_id,assignee_id,status,created_at,updated_at) VALUES(?,?,?,?,?,?,'in_progress',?,?)`).bind(title, 'ok', 'P2', past, 1, who, now, now).run();
-  const r = await hourly(env);
+  const r = await hourly(env, NOW);
   assert.equal(r.late, 2);
-  await hourly(env); // второй раз в тот же час не шлёт повторно
+  await hourly(env, NOW); // второй раз в тот же час не шлёт повторно
   assert.equal(await count(env, "SELECT COUNT(*) AS n FROM notifications WHERE kind='overdue'"), 2);
   await handleUpdate(env, msg(ADMIN, 'Что просрочено?'));
   assert.match(lastTo(sent, 1).text, /Просрочено: 2/);

@@ -1,7 +1,7 @@
 import { sessionUser } from './tglogin.mjs';
 // API веб-админки /desk/api/*. Вход: Cloudflare Access (почта из ADMIN_EMAILS) или ключ DESK_KEY в заголовке X-Desk-Key.
 import { iso, getTicket, createTicket, applyAction, ticketNo } from './db.mjs';
-import { send, ticketText } from './bot.mjs';
+import { send, ticketText, notifyAssignee, notifyAfterAction } from './bot.mjs';
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
 
@@ -19,14 +19,16 @@ export async function authorized(req, env) {
   if (su) return { by: 'tg:' + su.tg_id, tg_id: su.tg_id };
   return null;
 }
-async function actor(env) {
-  const id = Number(env.ADMIN_TELEGRAM_ID?.split(',')[0]);
+// Кто действует в админке: вошедший через Telegram; по ключу DESK_KEY — первый админ.
+async function actor(env, auth) {
+  const id = auth?.tg_id || Number(env.ADMIN_TELEGRAM_ID?.split(',')[0]);
   const u = id ? await env.DB.prepare('SELECT * FROM users WHERE tg_id=?').bind(id).first() : null;
   return u || await env.DB.prepare("SELECT * FROM users WHERE role='admin' ORDER BY created_at LIMIT 1").first();
 }
 
 export async function handleAdminApi(req, env, path) {
-  if (!(await authorized(req, env))) return json({ error: 'Нет доступа', site: env.SITE_PASS === 'on' }, 401);
+  const auth = await authorized(req, env);
+  if (!auth) return json({ error: 'Нет доступа', site: env.SITE_PASS === 'on' }, 401);
   const m = req.method;
   if (m === 'GET' && path === '/desk/api/state') {
     const tasks = (await env.DB.prepare(`SELECT t.*, a.full_name AS assignee_name, a.department AS assignee_department, u.full_name AS author_name
@@ -48,7 +50,7 @@ export async function handleAdminApi(req, env, path) {
   }
   const body = m === 'POST' ? await req.json().catch(() => ({})) : {};
   if (m === 'POST' && path === '/desk/api/tasks') {
-    const a = await actor(env);
+    const a = await actor(env, auth);
     if (!a) return json({ error: 'Сначала админ должен написать боту /start' }, 400);
     const title = String(body.title || '').trim().slice(0, 200), description = String(body.description || '').trim().slice(0, 1000);
     const assignee = await env.DB.prepare("SELECT * FROM users WHERE tg_id=? AND role!='pending'").bind(Number(body.assignee_id)).first();
@@ -57,13 +59,15 @@ export async function handleAdminApi(req, env, path) {
     const pr = ['P1', 'P2', 'P3'].includes(body.priority) ? body.priority : 'P2';
     const id = await createTicket(env, { title, description, priority: pr, due_at: due.toISOString(), author_id: a.tg_id, assignee_id: assignee.tg_id, station: body.station || null });
     const t = await getTicket(env, id);
-    await send(env, t.assignee_id, '🆕 Вам задача (из админки)\n\n' + ticketText(t), { inline_keyboard: [[{ text: '▶️ Взять', callback_data: `t:${id}:take` }]] }, { ticket_id: id, kind: 'assigned' });
+    await notifyAssignee(env, t, null, '🆕 Вам задача (из админки)');
     return json({ ok: true, id, no: ticketNo(id) });
   }
   r = path.match(/^\/desk\/api\/tasks\/(\d+)\/action$/);
   if (m === 'POST' && r) {
-    const a = await actor(env);
-    const res = await applyAction(env, a, +r[1], String(body.action || ''), String(body.detail || '').slice(0, 500));
+    const a = await actor(env, auth);
+    const act = String(body.action || '');
+    const res = await applyAction(env, a, +r[1], act, String(body.detail || '').slice(0, 500));
+    if (res.ok) await notifyAfterAction(env, res.ticket, a, act);
     return json(res.ok ? { ok: true } : { error: res.error }, res.ok ? 200 : 400);
   }
   r = path.match(/^\/desk\/api\/people\/(\d+)$/);
