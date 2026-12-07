@@ -31,6 +31,8 @@ workers_dev = true
 AI_MODEL = "@cf/meta/llama-3.1-8b-instruct-fp8"
 PUBLIC_URL = "https://energo-service-desk.tsoy-anatoliy7.workers.dev"
 BOT_USERNAME = "EnerGosdbot"
+PAY_BOT_USERNAME = "energo_oplaty_bot"
+PAY_CHAT_ID = "-1002581295294"
 # Вход в /desk сразу для привязавших Telegram в EnerGoDoc (сайт: /app/desk-pass, PR #48 energo-express-analytics)
 SITE_PASS = "on"
 # Админка energoexpress.uz/desk: вход через Telegram (@EnerGosdbot, только admin)

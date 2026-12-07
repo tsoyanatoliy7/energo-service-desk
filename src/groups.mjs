@@ -33,6 +33,11 @@ export async function onMyChatMember(env, mcm, { send, tg }) {
   const st = mcm.new_chat_member?.status;
   if (st === 'left' || st === 'kicked') { await env.DB.prepare('UPDATE tg_groups SET active=0 WHERE chat_id=?').bind(chat.id).run(); return; }
   if (st !== 'member' && st !== 'administrator') return;
+  if (/оплат|плат[её]ж|сч[её]т|to['ʻ’`]?lov|EnerGoDoc/i.test(chat.title || '') || (env.PAY_CHAT_ID && String(chat.id) === String(env.PAY_CHAT_ID))) {
+    await send(env, chat.id, 'Здесь работает бот оплат. Service Desk в группу оплат не подключается, чтобы не дублировать сообщения. Выхожу.');
+    await tg(env, 'leaveChat', { chat_id: chat.id }).catch(() => {});
+    return;
+  }
   const adder = await getUser(env, mcm.from?.id);
   const listed = String(env.ADMIN_TELEGRAM_ID || '').split(',').map(x => x.trim()).includes(String(mcm.from?.id));
   if (adder?.role !== 'admin' && !listed) {

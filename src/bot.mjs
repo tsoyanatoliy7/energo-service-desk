@@ -1,4 +1,5 @@
 import { onMyChatMember, onGroupMessage, groupNotice } from './groups.mjs';
+import { isPayment, handlePayment } from './payments.mjs';
 import { rosterMatch } from './team.mjs';
 import { confirmLogin } from './tglogin.mjs';
 // Логика Telegram-бота: доступ, черновики с одноразовым токеном, действия по задачам, вопросы.
@@ -168,6 +169,8 @@ async function handleText(env, u, chatId, text) {
     await notifyAfterAction(env, r.ticket, u, it.kind === 'ticket_block' ? 'block' : 'review');
     return send(env, chatId, `${ticketNo(t.id)}: ${r.text}.\n\n` + await cardText(env, r.ticket));
   }
+  // Счета и оплаты — только бот оплат (решение Анатолия 07.12)
+  if (!draft && isPayment(text)) return send(env, chatId, await handlePayment(env, u, text));
   // Создание задачи
   const lang = detectLang(text);
   const hits = findPeople(text, users);
