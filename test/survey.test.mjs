@@ -191,3 +191,28 @@ test('Группа маркетинга с post_from=Виктор: публик�
   await handleUpdate(env, cb(AN, btn(to(sent, 1).at(-1), 'c:')));
   assert.ok(!to(sent, G).some(s => /EG-0002/.test(s.text)));
 });
+
+test('Несколько исполнителей (@ники): у каждого своя часть, «Исполнители …» правит черновик, общая закрывается после всех', async () => {
+  const { env, sent } = await setup();
+  await env.DB.prepare("UPDATE users SET username='rushana_rashidovna' WHERE tg_id=2").run();
+  await env.DB.prepare("INSERT INTO users(tg_id,full_name,username,role,department,created_at) VALUES(7,'Асадбек','AsadUlmasov','employee','Маркетинг',?)").bind(new Date().toISOString()).run();
+  await handleUpdate(env, msg(VIK, '@AsadUlmasov @rushana_rashidovna подготовьте план новогодней акции завтра'));
+  let m = to(sent, 5).at(-1);
+  assert.match(m.text, /Исполнители: Асадбек[\s\S]*Рушана/);
+  await handleUpdate(env, msg(VIK, 'Исполнители Рушана и Асадбек'));
+  m = to(sent, 5).at(-1);
+  assert.match(m.text, /поправил этот же черновик[\s\S]*Исполнители: Рушана[\s\S]*Асадбек/);
+  assert.match(m.text, /План новогодней акции|план новогодней акции/i, 'название не потерялось');
+  await handleUpdate(env, cb(VIK, btn(m, 'c:')));
+  const ts = (await env.DB.prepare('SELECT id, assignee_id, parent_id FROM tickets ORDER BY id').all()).results;
+  assert.equal(ts.length, 2); assert.equal(ts[0].parent_id, 1); assert.equal(ts[1].parent_id, 1);
+  assert.match(to(sent, 7).at(-1).text, /часть общей задачи/);
+  for (const [who, id] of [[RU, 1], [{ id: 7, name: 'Асадбек' }, 2]]) {
+    await handleUpdate(env, cb(who, `t:${id}:take`));
+    await handleUpdate(env, msg(who, `По EG-000${id} сделано: план готов`));
+  }
+  await handleUpdate(env, cb(VIK, 't:1:accept'));
+  assert.ok(!to(sent, 5).some(s => /все части приняты/.test(s.text)));
+  await handleUpdate(env, cb(VIK, 't:2:accept'));
+  assert.match(to(sent, 5).filter(s => /все части приняты/.test(s.text)).at(-1).text, /Общая задача EG-0001/);
+});

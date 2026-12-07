@@ -109,8 +109,10 @@ export async function onGroupMessage(env, msg, { send, tg, handleText, notifyAss
 export async function groupNotice(env, t, kind, send) {
   const groups = await activeGroups(env, t.assignee_department);
   if (!groups.length) return;
+  if (t.parent_id && t.parent_id !== t.id) return; // общая задача: в группу одна карточка (по первой части)
   const head = kind === 'new' ? '🆕 Новая задача' : kind === 'closed' ? '✅ Закрыта' : '📌';
-  const text = `${head} ${ticketNo(t.id)} · ${esc(t.title)}\nИсполнитель: ${esc(t.assignee_name)}${kind === 'new' ? `\nПоставил: ${esc(t.author_name)}` : ''}`;
+  const parts = t.parent_id ? ((await env.DB.prepare('SELECT a.full_name FROM tickets t JOIN users a ON a.tg_id=t.assignee_id WHERE t.parent_id=? ORDER BY t.id').bind(t.parent_id).all()).results || []).map(x => x.full_name) : null;
+  const text = `${head} ${ticketNo(t.id)} · ${esc(t.title)}\n${parts && parts.length > 1 ? 'Исполнители: ' + parts.map(esc).join(', ') : 'Исполнитель: ' + esc(t.assignee_name)}${kind === 'new' ? `\nПоставил: ${esc(t.author_name)}` : ''}`;
   // В группе публикуем задачи только её «хозяина» (решение Анатолия 07.12): Express — Анатолий, маркетинг — Виктор.
   // post_from не задан: группа 24/7 — только владелец; остальные — все задачи отдела.
   const fromOwner = await isOwner(env, t.author_id);

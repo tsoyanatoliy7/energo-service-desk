@@ -39,12 +39,13 @@ export async function syncDir(env) {
   if (!d) return { skipped: true };
   let changed = 0;
   const byTg = new Map(d.people.filter(p => p.tg).map(p => [String(p.tg), p]));
-  const users = (await env.DB.prepare('SELECT tg_id, role, department FROM users').all()).results || [];
+  const users = (await env.DB.prepare('SELECT tg_id, role, department, full_name FROM users').all()).results || [];
   for (const u of users) {
     const p = byTg.get(String(u.tg_id));
     if (p) {
       const r = deskRole(p);
       if (r.role !== u.role || r.department !== u.department) { await env.DB.prepare('UPDATE users SET role=?, department=? WHERE tg_id=?').bind(r.role, r.department, u.tg_id).run(); changed++; }
+      if (p.name && p.name !== u.full_name) await env.DB.prepare('UPDATE users SET full_name=? WHERE tg_id=?').bind(String(p.name).slice(0, 80), u.tg_id).run(); // имя как в справочнике
     } else if (u.role === 'admin') {
       // Админ бота, которого нет в справочнике: доступ к админке только через сайт — понижаем до сотрудника.
       await env.DB.prepare("UPDATE users SET role='employee' WHERE tg_id=?").bind(u.tg_id).run(); changed++;

@@ -11,12 +11,20 @@ export function detectLang(s) {
 
 const norm = s => s.toLowerCase().replace(/ё/g, 'е');
 // Основа имени для поиска в падежах: «Димаш» → «димаш» (Димашу, Димаша), «Камила» → «камил» (Камиле, Камилу).
+// Имя в Telegram латиницей (Rushana) — ищем и по-русски (Рушана).
+const TR = [['sh', 'ш'], ['ch', 'ч'], ['zh', 'ж'], ['ya', 'я'], ['yu', 'ю'], ['yo', 'ё'], ['kh', 'х'], ['ts', 'ц'], ['iy', 'ий'], ...'a а b б v в g г d д e е z з i и y й k к l л m м n н o о p п r р s с t т u у f ф h х c к w в q к j ж'.split(' ').reduce((a, x, i, arr) => (i % 2 ? a : [...a, [x, arr[i + 1]]]), [])];
+export function translit(w) {
+  let out = '', i = 0;
+  while (i < w.length) { const t = TR.find(([l]) => w.startsWith(l, i)); out += t ? t[1] : w[i]; i += t ? t[0].length : 1; }
+  return out;
+}
 export function nameStems(u) {
   const out = new Set();
   const first = norm(String(u.full_name).split(/\s+/)[0] || '');
+  const add = f => { out.add(f); if (/[аяйь]$/.test(f) && f.length > 3) out.add(f.slice(0, -1)); };
   if (first) {
-    out.add(first);
-    if (/[аяйь]$/.test(first) && first.length > 3) out.add(first.slice(0, -1));
+    add(first);
+    if (/^[a-z]+$/.test(first)) add(translit(first));
   }
   for (const a of String(u.aliases || '').split(',').map(x => norm(x.trim())).filter(Boolean)) out.add(a);
   if (u.username) out.add(norm(u.username));
@@ -88,6 +96,7 @@ const TITLE_CUT = [
 ];
 export function makeTitle(text, people = []) {
   let t = ' ' + text.trim() + ' ';
+  t = t.replace(/@[A-Za-z0-9_]{4,}[,:]?/g, ' '); // @ники — это исполнители, не название
   for (const r of TITLE_CUT) t = t.replace(r, ' ');
   for (const p of people) {
     for (const st of nameStems(p.user)) t = t.replace(new RegExp('(^|[\\s,])' + st + '[а-яa-z]{0,3}[,:]?(?=\\s)', 'i'), ' ');
@@ -109,7 +118,7 @@ export function intentOf(text, ctx = {}) {
   if (ctx.draft) {
     if (/^(да|ага|ок|подтверждаю|верно|ha|ҳа|xa)(?=[\s,.!]|$)/.test(s)) return { kind: 'draft_confirm' };
     if (/^(нет|отмена|отменить|не надо|yo'q|йўқ|bekor)(?=[\s,.!]|$)/.test(s)) return { kind: 'draft_cancel' };
-    let m = s.match(/^(исполнитель|кому|назначь на|ijrochi|поставь на)\s*[:\-]?\s*(.+)$/);
+    let m = s.match(/^(исполнител[ьи]|кому|назначь на|ijrochi|поставь на)\s*[:\-]?\s*(.+)$/);
     if (m) return { kind: 'draft_edit', field: 'assignee', value: m[2] };
     m = s.match(/^(срок|muddat)\s*[:\-]?\s*(.+)$/);
     if (m) return { kind: 'draft_edit', field: 'due', value: m[2] };

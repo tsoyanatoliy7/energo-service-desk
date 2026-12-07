@@ -61,7 +61,13 @@ export async function historyText(env, id) {
   const rows = ev.filter(e => EV_RU[e.event_type]).map(e => `${fmt(e.created_at)} · ${EV_RU[e.event_type]}`);
   return rows.length ? '\n\n🕒 История:\n' + rows.join('\n') : '';
 }
-export async function cardText(env, t) { return ticketText(t) + await historyText(env, t.id); }
+export async function partsText(env, t) {
+  if (!t.parent_id) return '';
+  const RU = { new: 'не взята', in_progress: 'в работе', blocked: 'блокер', review: 'сдана', closed: 'принята' };
+  const p = (await env.DB.prepare('SELECT t.id, t.status, a.full_name FROM tickets t JOIN users a ON a.tg_id=t.assignee_id WHERE t.parent_id=? ORDER BY t.id').bind(t.parent_id).all()).results || [];
+  return p.length > 1 ? `\n\n👥 Общая задача ${ticketNo(t.parent_id)}:\n` + p.map(x => `${ticketNo(x.id)} · ${esc(x.full_name)}: ${RU[x.status] || x.status}`).join('\n') : '';
+}
+export async function cardText(env, t) { return ticketText(t) + await partsText(env, t) + await historyText(env, t.id); }
 export const reviewButtons = t => kb([[['✔️ Принять', `t:${t.id}:accept`], ['↩️ Вернуть', `t:${t.id}:return`]]]);
 function ticketButtons(u, t) {
   const b = [];
@@ -101,7 +107,9 @@ async function translateTitle(env, text) {
 
 function draftText(d, users) {
   const a = users.find(u => u.tg_id === d.assignee_id);
-  return `📝 <b>Черновик задачи</b>\n${esc(d.title || '— без названия —')}\n\nИсполнитель: ${a ? esc(a.full_name) + ' (' + esc(a.department) + ')' : '❓ не выбран'}\nСрок: ${d.due_explicit ? fmt(d.due_at) : '❓ не указан'}\nПриоритет: ${d.priority}${d.station ? '\nСтанция: ' + esc(d.station) : ''}\nРезультат: ${esc(d.description)}${d.next_assignee ? `\nПосле диагностики: ${esc(users.find(x => x.tg_id === d.next_assignee)?.full_name || '')} назначит исполнителя` : ''}${d.lang !== 'ru' ? `\n\nОригинал: «${esc(d.source_text)}»` : ''}`;
+  const ex = (d.extra_ids || []).map(id => users.find(u => u.tg_id === id)).filter(Boolean);
+  const who = a ? [a, ...ex].map(x => esc(x.full_name) + ' (' + esc(x.department) + ')').join(', ') : '❓ не выбран';
+  return `📝 <b>Черновик задачи</b>\n${esc(d.title || '— без названия —')}\n\n${ex.length ? 'Исполнители' : 'Исполнитель'}: ${who}${ex.length ? '\n(у каждого своя часть: взял/сдал по каждому отдельно)' : ''}\nСрок: ${d.due_explicit ? fmt(d.due_at) : '❓ не указан'}\nПриоритет: ${d.priority}${d.station ? '\nСтанция: ' + esc(d.station) : ''}\nРезультат: ${esc(d.description)}${d.next_assignee ? `\nПосле диагностики: ${esc(users.find(x => x.tg_id === d.next_assignee)?.full_name || '')} назначит исполнителя` : ''}${d.lang !== 'ru' ? `\n\nОригинал: «${esc(d.source_text)}»` : ''}`;
 }
 async function showDraft(env, chatId, d, users, note) {
   const token = newToken();
@@ -117,6 +125,19 @@ async function showDraft(env, chatId, d, users, note) {
   if (a && !(await canAssign(env, me, a))) {
     await setSession(env, chatId, 'request', { ...d }, token);
     return send(env, chatId, `${esc(a.full_name)} выше по иерархии, поставить задачу нельзя.\nМогу отправить как запрос: без срока, напоминаний и эскалаций.\n\n«${esc(d.source_text || d.title)}»`, kb([[['📩 Отправить запрос', `rq:${token}`], ['✖ Отменить', `x:${token}`]]]));
+  }
+  // Остальные исполнители: та же иерархия по каждому.
+  if (d.extra_ids?.length) {
+    const keep = [];
+    for (const id of d.extra_ids) {
+      let x = users.find(u => u.tg_id === id);
+      if (!x) continue;
+      const h = await viaHead(env, me, x, users);
+      if (h) { note = (note ? note + '\n' : '') + `${esc(x.full_name)}: часть пойдёт через руководителя ${esc(h.full_name)}.`; x = h; }
+      if (!(await canAssign(env, me, x))) { note = (note ? note + '\n' : '') + `${esc(x.full_name)} выше по иерархии, убрал из исполнителей.`; continue; }
+      if (x.tg_id !== d.assignee_id && !keep.includes(x.tg_id)) keep.push(x.tg_id);
+    }
+    d = { ...d, extra_ids: keep };
   }
   await setSession(env, chatId, 'draft', d, token);
   // Срок обязателен (опрос Виктора): без него бот спрашивает, кнопки быстрых сроков.
@@ -145,7 +166,12 @@ export async function notifyAssignee(env, t, actorId, prefix = '🆕 Вам за
   return r;
 }
 export async function notifyAfterAction(env, t, actor, action) {
-  if (action === 'accept') await groupNotice(env, t, 'closed', send);
+  if (action === 'accept') {
+    if (t.parent_id) {
+      const left = await env.DB.prepare("SELECT COUNT(*) AS n FROM tickets WHERE parent_id=? AND status<>'closed'").bind(t.parent_id).first();
+      if (!left?.n) { await send(env, t.author_id, `✅ Общая задача ${ticketNo(t.parent_id)} · ${esc(t.title)}: все части приняты, закрыта.`, undefined, { ticket_id: t.parent_id, kind: 'parent_closed' }); await groupNotice(env, await getTicket(env, t.parent_id), 'closed', send); }
+    } else await groupNotice(env, t, 'closed', send);
+  }
   if (['take', 'unblock'].includes(action) && t.author_id !== actor.tg_id) await send(env, t.author_id, `▶️ ${esc(actor.full_name)} ${action === 'take' ? 'взял(а) в работу' : 'снял(а) блокер'}: ${ticketNo(t.id)} · ${esc(t.title)}\nСрок: ${fmt(t.due_at)}`, undefined, { ticket_id: t.id, kind: action });
   if (action === 'review' && t.author_id !== actor.tg_id) await send(env, t.author_id, `📨 ${ticketNo(t.id)} на проверке\n\n` + ticketText(t), reviewButtons(t), { ticket_id: t.id, kind: 'review' });
   if (action === 'block' && t.author_id !== actor.tg_id) await send(env, t.author_id, `⛔ ${ticketNo(t.id)}: блокер\n${esc(t.block_reason)}`, undefined, { ticket_id: t.id, kind: 'blocked' });
@@ -183,7 +209,8 @@ async function handleText(env, u, chatId, text, opts = {}) {
     if (it.field === 'assignee') {
       const hits = findPeople(it.value, users);
       if (!hits.length) return send(env, chatId, `Не нашёл «${esc(it.value)}» среди подтверждённых сотрудников. Черновик не менял. Напишите имя как в Telegram или выберите кнопкой.`);
-      d.assignee_id = hits[0].user.tg_id;
+      const ids = [...new Set(hits.map(h => h.user.tg_id))];
+      d.assignee_id = ids[0]; d.extra_ids = ids.slice(1);
     }
     if (it.field === 'due') { const p = parseDue(it.value); d.due_at = p.due; d.due_explicit = true; }
     if (it.field === 'priority') d.priority = it.value;
@@ -259,6 +286,7 @@ async function handleText(env, u, chatId, text, opts = {}) {
   const d = {
     title, description: 'Уточнит исполнитель: что считать готовым', priority: parsePriority(text), due_at: due.due, due_explicit: due.explicit,
     station: findStation(text, await stationIds(env)), assignee_id: ambiguous ? null : hits.length ? hits[0].user.tg_id : rt?.user?.tg_id || null,
+    extra_ids: ambiguous ? [] : [...new Set(hits.slice(1).map(h => h.user.tg_id))].filter(id => id !== hits[0]?.user.tg_id && id !== u.tg_id),
     route: rt ? rt.rule.why + (rt.user ? '' : ' (этого человека ещё нет в боте, выберите сами)') : null,
     next_assignee: !hits.length && rt?.user && rt?.next ? rt.next.tg_id : null,
     author_id: u.tg_id, source_text: text, lang,
@@ -345,13 +373,22 @@ async function handleCallback(env, u, cq) {
     // Одноразовый токен: удаляем сессию до записи, повторное нажатие не создаст дубль.
     const del = await env.DB.prepare('DELETE FROM sessions WHERE tg_id=? AND token=?').bind(chatId, m[2]).run();
     if (!del.meta.changes) return ack('Уже подтверждено');
-    const id = await createTicket(env, { ...d, source_lang: d.lang, source_text: d.lang !== 'ru' || d.source_text ? d.source_text : null });
-    const t = await getTicket(env, id);
+    const base = { ...d, source_lang: d.lang, source_text: d.lang !== 'ru' || d.source_text ? d.source_text : null };
+    const id = await createTicket(env, base);
+    // Несколько исполнителей: у каждого своя часть (Анатолий 07.12), части ссылаются на первую.
+    const ids = [id];
+    for (const x of d.extra_ids || []) { const pid = await createTicket(env, { ...base, assignee_id: x }); await env.DB.prepare('UPDATE tickets SET parent_id=? WHERE id=?').bind(id, pid).run(); ids.push(pid); }
+    if (ids.length > 1) await env.DB.prepare('UPDATE tickets SET parent_id=? WHERE id=?').bind(id, id).run();
     await dropButtons(); await ack('Создано');
-    const nr = await notifyAssignee(env, t, u.tg_id, '🆕 Вам задача', false);
+    const lines = [];
+    for (const tid of ids) {
+      const tk = await getTicket(env, tid);
+      const nr = await notifyAssignee(env, tk, u.tg_id, ids.length > 1 ? `🆕 Вам часть общей задачи (исполнители: ${ids.length})` : '🆕 Вам задача', false);
+      lines.push(nr.self ? `${ticketNo(tid)} · вы сами` : nr.ok ? `${ticketNo(tid)} · отправил: ${esc(tk.assignee_name)}` : `${ticketNo(tid)} · ⚠️ Не доставил: ${esc(tk.assignee_name)} ещё не открыл(а) бота @${esc(env.BOT_USERNAME || '')}, придёт после Start`);
+    }
+    const t = await getTicket(env, id);
     await groupNotice(env, t, 'new', send);
-    const how = nr.self ? '' : nr.ok ? `, отправил: ${esc(t.assignee_name)}` : `.\n⚠️ Не доставил: ${esc(t.assignee_name)} ещё не открыл(а) бота @${esc(env.BOT_USERNAME || '')}. Попросите нажать Start, задача придёт автоматически`;
-    return send(env, chatId, `✅ Создал ${ticketNo(id)}${how}.\n\n` + await cardText(env, t), ticketButtons(u, t));
+    return send(env, chatId, `✅ Создал${ids.length > 1 ? ' общую задачу' : ''}:\n${lines.join('\n')}\n\n` + await cardText(env, t), ticketButtons(u, t));
   }
   m = data.match(/^t:(\d+):(\w+)$/);
   if (m) {

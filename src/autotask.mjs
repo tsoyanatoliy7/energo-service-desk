@@ -22,6 +22,7 @@ export const AUTO_MIGRATIONS = [
   'ALTER TABLE group_msgs ADD COLUMN checked INTEGER NOT NULL DEFAULT 0', // разобрано ИИ (сверка раз в 5 минут добирает пропущенное)
   'ALTER TABLE group_msgs ADD COLUMN tries INTEGER NOT NULL DEFAULT 0',
   'ALTER TABLE group_msgs ADD COLUMN reply_from INTEGER',
+  'ALTER TABLE tickets ADD COLUMN parent_id INTEGER', // общая задача с несколькими исполнителями: части ссылаются на первую
   'ALTER TABLE tg_groups ADD COLUMN post_from TEXT', // чьи задачи публиковать в группе (tg id через запятую): Express — Анатолий, маркетинг — Виктор // после диагностики задача переходит к нему (станции: Алибек → Озод)
 ];
 const esc = s => String(s ?? '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
@@ -73,18 +74,39 @@ export async function ensureMember(env, from) {
 
 // Срок не указан → спрашиваем кнопками (опрос Виктора). Задача уже записана со сроком по умолчанию, кнопка его меняет.
 const dueRows = token => [DUE_CHOICES.slice(0, 2).map(([c, l]) => ({ text: '🕒 ' + l, callback_data: `g:${token}:du:${c}` })), DUE_CHOICES.slice(2).map(([c, l]) => ({ text: '🕒 ' + l, callback_data: `g:${token}:du:${c}` }))];
-const draftLine = (d, a) => `${esc(a?.full_name || '❓ исполнитель не понятен')} · ${esc(d.title)}\nСрок: ${d.dueText}${d.priority !== 'P2' ? ' · ' + d.priority : ''}`;
+const draftLine = (d, a) => `${esc(a?.full_name || '❓ исполнитель не понятен')}${d.extra_ids?.length ? ` и ещё ${d.extra_ids.length} (у каждого своя часть)` : ''} · ${esc(d.title)}\nСрок: ${d.dueText}${d.priority !== 'P2' ? ' · ' + d.priority : ''}`;
+
+// Несколько исполнителей в одном поручении (@Асадбек и @Рушана): у каждого своя часть, та же иерархия.
+async function extras(env, author, main, people, users) {
+  const out = [];
+  for (const h of people) {
+    let x = h.user;
+    if (!main || x.tg_id === main.tg_id || x.tg_id === author.tg_id) continue;
+    const head = await viaHead(env, author, x, users); if (head) x = head;
+    if (!(await canAssign(env, author, x)) || x.tg_id === main.tg_id || out.includes(x.tg_id)) continue;
+    out.push(x.tg_id);
+  }
+  return out;
+}
 
 /** Записать задачу и показать карточку в группе (срок не указан — кнопки срока). Используется и поручением 'task'. */
 export async function recordTask(env, chatId, msgId, d, assignee, { send, notifyAssignee }, token = tok()) {
   const id = await createTicket(env, { ...d, group_id: chatId });
   await env.DB.prepare('UPDATE tickets SET group_id=? WHERE id=?').bind(chatId, id).run();
+  const parts = [];
+  for (const x of d.extra_ids || []) {
+    const pid = await createTicket(env, { ...d, assignee_id: x });
+    await env.DB.prepare('UPDATE tickets SET group_id=?, parent_id=? WHERE id=?').bind(chatId, id, pid).run();
+    parts.push(pid);
+  }
+  if (parts.length) await env.DB.prepare('UPDATE tickets SET parent_id=? WHERE id=?').bind(id, id).run();
   await env.DB.prepare('INSERT INTO group_drafts(token,chat_id,msg_id,author_id,ticket_id,payload,created_at) VALUES(?,?,?,?,?,?,?)').bind(token, chatId, msgId || null, d.author_id, id, JSON.stringify(d), iso()).run();
   const t = await getTicket(env, id);
   await send(env, chatId, `✅ Записал ${ticketNo(id)}: ${draftLine(d, assignee)}${d.due_explicit ? '' : '\nСрок не указан, выберите:'}`,
     { inline_keyboard: [...(d.due_explicit ? [] : dueRows(token)), [{ text: '↩️ Отменить', callback_data: `g:${token}:undo` }, { text: '👤 Другой исполнитель', callback_data: `g:${token}:who` }]] },
     { extra: msgId ? { reply_parameters: { message_id: msgId, allow_sending_without_reply: true } } : {} });
   await notifyAssignee(env, t, d.author_id);
+  for (const pid of parts) await notifyAssignee(env, await getTicket(env, pid), d.author_id, `🆕 Вам часть общей задачи ${ticketNo(id)}`);
   return id;
 }
 
@@ -130,7 +152,7 @@ export async function analyzeMsg(env, m, author, { send, notifyAssignee, fmt }) 
   if (head) { hint = `\nПредложено передать: ${assignee.full_name}`; assignee = head; }
   const due = parseDue(ai.due ? ai.due + ' ' + text : text);
   const d = { title: ai.title || makeTitle(text, people), description: 'Уточнит исполнитель: что считать готовым' + hint, priority: parsePriority(text) !== 'P2' ? parsePriority(text) : ai.priority,
-    due_at: due.due, due_explicit: due.explicit, dueText: due.explicit ? fmt(due.due) : '❓ не указан', author_id: author.tg_id, assignee_id: assignee?.tg_id || null, next_assignee: rt?.next && assignee?.tg_id === rt.user?.tg_id ? rt.next.tg_id : null, source_text: text, source_lang: 'ru', station: findStation(text) };
+    due_at: due.due, due_explicit: due.explicit, dueText: due.explicit ? fmt(due.due) : '❓ не указан', author_id: author.tg_id, assignee_id: assignee?.tg_id || null, extra_ids: await extras(env, author, assignee, people, users), next_assignee: rt?.next && assignee?.tg_id === rt.user?.tg_id ? rt.next.tg_id : null, source_text: text, source_lang: 'ru', station: findStation(text) };
   await markChecked(env, m.chat_id, m.msg_id);
   const token = tok();
   const sure = ai.confidence >= 0.75 && assignee && BOSS.includes(author.role);
