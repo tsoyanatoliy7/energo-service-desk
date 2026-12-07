@@ -7,15 +7,35 @@ import { handleAdminApi, authorized } from './admin.mjs';
 import { scheduled } from './cron.mjs';
 import ADMIN_HTML from './admin.html';
 
-export const VERSION = 'v8.0-test';
+export const VERSION = 'v8.1';
 
 export async function webhookSecret(env) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(env.BOT_TOKEN) + ':energo-service-desk'));
   return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
+const COMMANDS = [{ command: 'tasks', description: 'Мои задачи' }, { command: 'help', description: 'Как пользоваться' }, { command: 'cancel', description: 'Сбросить черновик' }, { command: 'id', description: 'Мой Telegram ID' }];
+export async function registerWebhook(env, origin) {
+  const r = await tg(env, 'setWebhook', { url: `${origin}/tg`, secret_token: await webhookSecret(env), allowed_updates: ['message', 'callback_query'], drop_pending_updates: false });
+  await tg(env, 'setMyCommands', { commands: COMMANDS });
+  return r;
+}
+// Боевой воркер (задан PUBLIC_URL) сам регистрирует webhook, как только появился BOT_TOKEN.
+// На тестовом PUBLIC_URL нет, поэтому два воркера с одним токеном не перебивают друг друга.
+let hookChecked = false;
+export async function ensureWebhook(env) {
+  if (hookChecked || !env.PUBLIC_URL || !env.BOT_TOKEN) return;
+  hookChecked = true;
+  try {
+    const origin = String(env.PUBLIC_URL).replace(/\/+$/, '');
+    const info = await tg(env, 'getWebhookInfo', {});
+    if (info?.result?.url !== `${origin}/tg`) await registerWebhook(env, origin);
+  } catch (e) { hookChecked = false; console.error('webhook', e?.stack || e); }
+}
+
 export default {
   async fetch(req, env, ctx) {
+    ctx?.waitUntil?.(ensureWebhook(env));
     const url = new URL(req.url);
     const p = url.pathname.replace(/\/+$/, '') || '/';
     try {
@@ -33,8 +53,7 @@ export default {
       }
       if (p === '/setup' && req.method === 'POST') {
         if (!(await authorized(req, env))) return new Response('forbidden', { status: 403 });
-        const r = await tg(env, 'setWebhook', { url: `${url.origin}/tg`, secret_token: await webhookSecret(env), allowed_updates: ['message', 'callback_query'], drop_pending_updates: false });
-        await tg(env, 'setMyCommands', { commands: [{ command: 'tasks', description: 'Мои задачи' }, { command: 'help', description: 'Как пользоваться' }, { command: 'cancel', description: 'Сбросить черновик' }, { command: 'id', description: 'Мой Telegram ID' }] });
+        const r = await registerWebhook(env, url.origin);
         return Response.json(r);
       }
       if (p === '/desk') return new Response(ADMIN_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY' } });
@@ -46,6 +65,8 @@ export default {
     }
   },
   async scheduled(event, env, ctx) {
+    hookChecked = false;
+    await ensureWebhook(env);
     await ensureSchema(env);
     ctx.waitUntil(scheduled(event, env));
   },
