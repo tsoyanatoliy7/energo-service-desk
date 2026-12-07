@@ -58,13 +58,13 @@ export function introText(env, department) {
   const bot = env.BOT_USERNAME ? '@' + env.BOT_USERNAME : 'бота';
   return `👋 EnerGo Service Desk подключён. Отдел группы: <b>${esc(department)}</b>.\n\n` +
     `• Поставить задачу: напишите «${bot} Рушана, подготовь пост к акции до пятницы» или ответьте на моё сообщение. Черновик пришлю вам в личку, в группе только итог.\n` +
-    `• Сюда буду писать новые и закрытые задачи отдела и отчёт в 18:00.\n` +
+    `• Сюда буду писать новые и закрытые задачи отдела и отчёт в 09:00.\n` +
     `• Чтобы получать черновики, один раз нажмите Start в личке с ${bot}.\n` +
     `• Админ может сменить отдел: /dept ${DEPARTMENTS.join(' | ')}`;
 }
 
 // Сообщение в группе. Возвращает true, если обработано.
-export async function onGroupMessage(env, msg, { send, tg, handleText, notifyAssignee, fmt }) {
+export async function onGroupMessage(env, msg, { send, tg, handleText, notifyAssignee, fmt, submit }) {
   const chat = msg.chat, from = msg.from, text0 = (msg.text || msg.caption || '').trim();
   const g = await env.DB.prepare('SELECT * FROM tg_groups WHERE chat_id=? AND active=1').bind(chat.id).first();
   if (!g) return true;
@@ -84,7 +84,7 @@ export async function onGroupMessage(env, msg, { send, tg, handleText, notifyAss
   }
   if (!mention && (!reply || g.auto)) {
     // Группы в режиме auto (решение Анатолия 07.12): бот сам находит задачи в переписке.
-    if (g.auto) await onAutoMessage(env, g, msg, { send, tg, notifyAssignee, fmt }).catch(e => console.error('auto', e?.stack || e));
+    if (g.auto) await onAutoMessage(env, g, msg, { send, tg, notifyAssignee, fmt, submit }).catch(e => console.error('auto', e?.stack || e));
     return true; // в остальных группах обычную переписку бот не читает и не хранит
   }
   const text = text0.replace(new RegExp('@' + bot, 'ig'), '').replace(/^\/\w+(@\w+)?/, '').trim();

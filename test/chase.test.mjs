@@ -19,7 +19,7 @@ async function setup() {
 const to = (sent, id) => sent.filter(s => s.method === 'sendMessage' && s.chat_id === id);
 const token = s => s.reply_markup.inline_keyboard.flat().find(b => b.callback_data.startsWith('c:')).callback_data.slice(2);
 async function create(env, sent) {
-  await handleUpdate(env, msg(BOSS, 'Поставь Рушане подготовить пост к акции'));
+  await handleUpdate(env, msg(BOSS, 'Поставь Рушане подготовить пост к акции завтра'));
   await handleUpdate(env, cb(BOSS, 'c:' + token(to(sent, 1).at(-1))));
   return env.DB.prepare('SELECT * FROM tickets WHERE id=1').first();
 }
@@ -33,6 +33,8 @@ test('Полный путь: доставка → взяла (постановщ
   await handleUpdate(env, cb(RUSH, 't:1:take'));
   assert.match(to(sent, 1).at(-1).text, /Рушана взял\(а\) в работу: EG-0001/);
   await handleUpdate(env, cb(RUSH, 't:1:review'));
+  assert.match(to(sent, 2).at(-1).text, /Напишите, что сделано/, 'кнопка без результата — бот просит результат');
+  await handleUpdate(env, msg(RUSH, 'По EG-0001 сделано: пост опубликован'));
   assert.match(to(sent, 1).at(-1).text, /на проверке/);
   await handleUpdate(env, cb(BOSS, 't:1:accept'));
   const t = await env.DB.prepare('SELECT * FROM tickets WHERE id=1').first();
@@ -77,7 +79,13 @@ test('Просрочка: постановщику и руководителю �
   await env.DB.prepare('UPDATE tickets SET due_at=? WHERE id=1').bind(new Date(DAY - H).toISOString()).run();
   await chase(env, DAY); await chase(env, DAY);
   assert.equal(to(sent, 4).filter(s => /Просрочена/.test(s.text)).length, 1);
-  await handleUpdate(env, cb(RUSH, 't:1:review'));
+  await handleUpdate(env, msg(RUSH, 'По EG-0001 сделано: пост готов'));
+  assert.match(to(sent, 2).at(-1).text, /просрочена[\s\S]*причину/, 'просрочено — без причины не сдать');
+  assert.equal((await env.DB.prepare('SELECT status FROM tickets WHERE id=1').first()).status, 'in_progress');
+  await handleUpdate(env, msg(RUSH, 'По EG-0001 причина: ждали согласование текста'));
+  assert.match(to(sent, 1).at(-1).text, /Причина просрочки EG-0001[\s\S]*ждали согласование/);
+  await handleUpdate(env, msg(RUSH, 'По EG-0001 сделано: пост готов'));
+  assert.equal((await env.DB.prepare('SELECT status FROM tickets WHERE id=1').first()).status, 'review');
   await env.DB.prepare('UPDATE tickets SET updated_at=? WHERE id=1').bind(new Date(DAY - 25 * H).toISOString()).run();
   assert.equal((await chase(env, DAY)).review, 1);
   assert.match(to(sent, 1).at(-1).text, /ждёт вашей проверки/);

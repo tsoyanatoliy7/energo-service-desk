@@ -39,19 +39,24 @@ test('Анатолий пишет без упоминания → задача �
   assert.match(msgs(sent, 2).at(-1).text, /Вам задача/);
   await handleUpdate(env, gm(BOSS, 'Рушана, как настроение?'));
   assert.equal((await tickets(env)).length, 1, 'болтовня — молчим');
-  const tok = msgs(sent, G.id).at(-1).reply_markup.inline_keyboard[0][0].callback_data;
+  const kb0 = msgs(sent, G.id).at(-1).reply_markup.inline_keyboard.flat();
+  assert.ok(kb0.some(b => b.callback_data.endsWith(':du:d1')), 'срок не указан — бот спрашивает кнопками');
+  const tok = kb0.find(b => b.callback_data.endsWith(':undo')).callback_data;
   await handleUpdate(env, gcb(RU, tok));
   assert.equal((await tickets(env))[0].status, 'new', 'отменить может только автор или админ');
   await handleUpdate(env, gcb(BOSS, tok));
   assert.equal((await tickets(env))[0].status, 'closed');
 });
-test('Неуверенно или пишет сотрудник → «Похоже на задачу» с кнопками, создаётся после «Создать»', async () => {
-  const { env, sent } = await setup(async () => ({ task: true, confidence: 0.6, assignee: 'Анатолий', title: 'Согласовать макет', due: 'завтра', priority: 'P2' }));
+test('Пишет сотрудник → не задача (ставят только руководители); неуверенно → «Похоже на задачу», создаётся после «Создать»', async () => {
+  const { env, sent } = await setup(async () => ({ task: true, confidence: 0.6, assignee: 'Рушана', title: 'Согласовать макет', due: 'завтра', priority: 'P2' }));
+  const before = msgs(sent, G.id).length;
   await handleUpdate(env, gm(RU, 'Анатолий, нужно согласовать макет завтра'));
+  assert.equal(msgs(sent, G.id).length, before, 'сотрудник задачи не ставит — бот молчит');
+  await handleUpdate(env, gm(BOSS, 'Рушана, нужно согласовать макет завтра'));
   assert.equal((await tickets(env)).length, 0);
   const card = msgs(sent, G.id).at(-1);
-  assert.match(card.text, /Похоже на задачу: Анатолий · Согласовать макет/);
-  await handleUpdate(env, gcb(RU, card.reply_markup.inline_keyboard[0][0].callback_data));
+  assert.match(card.text, /Похоже на задачу: Рушана · Согласовать макет/);
+  await handleUpdate(env, gcb(BOSS, card.reply_markup.inline_keyboard[0][0].callback_data));
   assert.equal((await tickets(env)).length, 1);
 });
 test('Ответ «готово» исполнителя на карточку → на проверку; группа 24/7 — напоминания ночью', async () => {

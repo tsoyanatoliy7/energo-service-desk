@@ -25,6 +25,7 @@ export async function ensureSchema(env) {
   for (const sql of SCHEMA) await env.DB.prepare(sql).run();
   const { AUTO_SCHEMA, AUTO_MIGRATIONS } = await import('./autotask.mjs');
   for (const sql of AUTO_SCHEMA) await env.DB.prepare(sql).run();
+  await env.DB.prepare((await import('./review.mjs')).REVIEW_SCHEMA).run();
   for (const sql of AUTO_MIGRATIONS) await env.DB.prepare(sql).run().catch(() => {}); // колонка уже есть
   const c = await env.DB.prepare('SELECT COUNT(*) AS n FROM stations').first();
   // Один batch вместо 109 отдельных запросов: на бесплатном тарифе лимит 50 подзапросов на вызов.
@@ -46,7 +47,7 @@ export async function getUser(env, tgId) {
   return env.DB.prepare('SELECT * FROM users WHERE tg_id=?').bind(tgId).first();
 }
 export async function activeUsers(env) {
-  const r = await env.DB.prepare("SELECT * FROM users WHERE role IN ('admin','manager','employee') ORDER BY full_name").all();
+  const r = await env.DB.prepare("SELECT * FROM users WHERE role IN ('admin','director','manager','employee') ORDER BY full_name").all();
   return r.results || [];
 }
 export async function getTicket(env, id) {
@@ -80,7 +81,7 @@ export const ACTIONS = {
   return: { from: ['review'], to: 'in_progress', who: 'reviewer', ru: 'вернул(а) в работу' },
 };
 export const canRead = (u, t) => !!u && !!t && (u.role === 'admin' || u.role === 'director' || u.tg_id === t.assignee_id || u.tg_id === t.author_id || (u.role === 'manager' && u.department === t.assignee_department));
-export const canReview = (u, t) => !!u && !!t && (u.role === 'admin' || (u.role === 'manager' && (u.tg_id === t.author_id || u.department === t.assignee_department)));
+export const canReview = (u, t) => !!u && !!t && (u.role === 'admin' || u.role === 'director' || (u.role === 'manager' && (u.tg_id === t.author_id || u.department === t.assignee_department)));
 
 export async function applyAction(env, user, ticketId, action, detail = '') {
   const a = ACTIONS[action];

@@ -53,7 +53,7 @@ test('«Исполнитель Камила» правит тот же черн�
 
 test('двойное нажатие и старая кнопка не создают дубль', async () => {
   const { env, sent } = await setup();
-  await handleUpdate(env, msg(ADMIN, 'Поставь Димашу проверить счётчик на EnerGo 3'));
+  await handleUpdate(env, msg(ADMIN, 'Поставь Димашу проверить счётчик на EnerGo 3 завтра'));
   const old = draftToken(lastTo(sent, 1));
   await handleUpdate(env, msg(ADMIN, 'Приоритет P3'));
   const fresh = draftToken(lastTo(sent, 1));
@@ -78,7 +78,7 @@ test('повтор update_id от Telegram игнорируется', async () =
 
 test('жизненный цикл: взять → блокер → на проверку → принять', async () => {
   const { env, sent } = await setup();
-  await handleUpdate(env, msg(ADMIN, 'Поставь Димашу заменить разъём на EnerGo 9'));
+  await handleUpdate(env, msg(ADMIN, 'Поставь Димашу заменить разъём на EnerGo 9 до завтра'));
   await handleUpdate(env, cb(ADMIN, 'c:' + draftToken(lastTo(sent, 1))));
   await handleUpdate(env, cb(DIMASH, 't:1:take'));
   await handleUpdate(env, msg(DIMASH, 'По EG-0001 ждём запчасть'));

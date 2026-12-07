@@ -1,9 +1,10 @@
-// Расписания (Cron в UTC): каждый час — напоминания; 13:00 UTC (18:00 Ташкент) — дневной отчёт;
+// Расписания (Cron в UTC): каждые 15 минут — напоминания; 04:00 UTC (09:00 Ташкент) — утренний отчёт и личные списки (опрос Виктора 07.12);
 // понедельник 04:10 UTC (09:10 Ташкент) — недельный отчёт.
 import { iso, ticketNo } from './db.mjs';
 import { send, reportText, fmt, notifyAssignee } from './bot.mjs';
 import { activeGroups } from './groups.mjs';
 import { syncDir } from './teamdir.mjs';
+import { escalators, isOwner } from './review.mjs';
 
 const H = 3600e3;
 const esc = s => String(s ?? '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
@@ -55,6 +56,14 @@ export async function chase(env, now = Date.now()) {
           { inline_keyboard: [[{ text: '✔️ Принять', callback_data: `t:${t.id}:accept` }, { text: '↩️ Вернуть', callback_data: `t:${t.id}:return` }]] }, { ticket_id: t.id, kind: 'review_wait' });
         out.review++;
       }
+      // 4а) Постановщик не принял за 48 часов — эскалация Виктору и Сардору (решение Анатолия 07.12), один раз.
+      //     Задачи, которые ставил владелец, проверяет он сам — без эскалации.
+      if (now - since >= 48 * H && !(await lastSent(env, t.id, 'escalate_review')) && !(await isOwner(env, t.author_id))) {
+        const to = (await escalators(env)).filter(v => v !== t.author_id && v !== t.assignee_id);
+        for (const v of to) await send(env, v, `🚨 ${ticketNo(t.id)} ждёт приёмки у ${esc(t.author_name)} с ${fmt(t.updated_at)}: ${esc(t.title)}\nИсполнитель: ${esc(t.assignee_name)}. Примите сами или напомните постановщику.`,
+          { inline_keyboard: [[{ text: '✔️ Принять', callback_data: `t:${t.id}:accept` }, { text: '↩️ Вернуть', callback_data: `t:${t.id}:return` }]] }, { ticket_id: t.id, kind: 'escalate_review' });
+        if (to.length) out.escalated++;
+      }
     }
   }
   // 5) Просрочено — один раз сообщить постановщику и руководителю отдела.
@@ -86,7 +95,7 @@ export async function hourly(env, now = Date.now()) {
   for (const t of late) {
     const last = await env.DB.prepare(`SELECT MAX(created_at) AS m FROM notifications WHERE ticket_id=? AND kind='overdue' AND status='sent'`).bind(t.id).first();
     if ((workHours(now) || alldaySet.has(String(t.group_id))) && (!last?.m || now - new Date(last.m).getTime() >= 24 * 3600e3 - 60e3)) {
-      await send(env, t.assignee_id, `⚠️ Просрочено: ${ticketNo(t.id)} · ${esc(t.title)}\nСрок был ${fmt(t.due_at)}. Напишите «По ${ticketNo(t.id)} …», что мешает, или отправьте на проверку.`, undefined, { ticket_id: t.id, kind: 'overdue' });
+      await send(env, t.assignee_id, `⚠️ Просрочено: ${ticketNo(t.id)} · ${esc(t.title)}\nСрок был ${fmt(t.due_at)}. Напишите причину: «По ${ticketNo(t.id)} причина: …». Без причины сдать просроченную задачу нельзя.`, undefined, { ticket_id: t.id, kind: 'overdue' });
     }
   }
   // 3) Чистка служебного.
@@ -95,14 +104,29 @@ export async function hourly(env, now = Date.now()) {
 }
 
 export async function reports(env, weekly) {
-  const bosses = (await env.DB.prepare("SELECT * FROM users WHERE role IN ('admin','manager')").all()).results || [];
+  const bosses = (await env.DB.prepare("SELECT * FROM users WHERE role IN ('admin','director','manager')").all()).results || [];
   for (const u of bosses) await send(env, u.tg_id, await reportText(env, u, weekly), undefined, { kind: weekly ? 'weekly' : 'daily' });
   if (env.REPORT_CHAT_ID) await send(env, env.REPORT_CHAT_ID, await reportText(env, { role: 'admin' }, weekly));
   for (const g of await activeGroups(env)) await send(env, g.chat_id, await reportText(env, g.department === 'Руководство' ? { role: 'admin' } : { role: 'manager', department: g.department }, weekly));
+  if (!weekly) await personal(env);
+}
+
+// Утром каждому — его открытые задачи (опрос Виктора 07.12). Нет задач — не пишем.
+export async function personal(env, now = Date.now()) {
+  const rows = (await env.DB.prepare(`${withNames} WHERE t.status IN ('new','in_progress','blocked','review') ORDER BY t.due_at`).all()).results || [];
+  const by = new Map();
+  for (const t of rows) { if (!by.has(t.assignee_id)) by.set(t.assignee_id, []); by.get(t.assignee_id).push(t); }
+  const RU = { new: 'не взята', in_progress: 'в работе', blocked: 'блокер', review: 'на проверке' };
+  for (const [id, list] of by) {
+    const lines = list.map(t => `${new Date(t.due_at).getTime() < now && t.status !== 'review' ? '⚠️' : '•'} ${ticketNo(t.id)} · ${esc(t.title)} · ${RU[t.status]} · до ${fmt(t.due_at)}`);
+    const late = lines.some(l => l.startsWith('⚠️'));
+    await send(env, id, `☀️ Доброе утро! Ваши задачи (${list.length}):\n${lines.join('\n')}${late ? '\n\n⚠️ Просрочено: напишите причину «По EG-… причина: …» или сдайте результат.' : ''}`, undefined, { kind: 'personal' });
+  }
+  return by.size;
 }
 
 export async function scheduled(event, env) {
-  if (event.cron === '0 13 * * *') return reports(env, false);
+  if (event.cron === '0 4 * * *' || event.cron === '0 13 * * *') return reports(env, false);
   if (event.cron === '10 4 * * MON' || event.cron === '10 4 * * 1') return reports(env, true);
   return hourly(env);
 }

@@ -8,6 +8,7 @@ import { iso, ticketNo, getUser, activeUsers, createTicket, getTicket, applyActi
 import { findPeople, parseDue, parsePriority, makeTitle, findStation } from './nlu.mjs';
 import { rosterMatch } from './team.mjs';
 import { dirPerson, deskRole } from './teamdir.mjs';
+import { BOSS, DUE_CHOICES, dueChoice, routeFor } from './rules.mjs';
 
 export const AUTO_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS group_msgs (chat_id INTEGER NOT NULL, msg_id INTEGER NOT NULL, from_id INTEGER, from_name TEXT, text TEXT, reply_to INTEGER, created_at TEXT NOT NULL, PRIMARY KEY (chat_id, msg_id))`,
@@ -20,7 +21,6 @@ export const AUTO_MIGRATIONS = [
 ];
 const esc = s => String(s ?? '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
 const tok = () => [...crypto.getRandomValues(new Uint8Array(6))].map(b => b.toString(16).padStart(2, '0')).join('');
-const BOSS = ['admin', 'director', 'manager'];
 
 // Быстрый фильтр: без него ИИ не вызываем. Нужны адресат (имя, @ник или ответ человеку) и признак поручения.
 const CUE = /(сдела|подготов|провер|пришл|отправ|позвон|напиш|узна|соглас|исправ|почин|замени|закаж|купи|оплат|выясни|разбер|посмотр|запуст|подключ|настро|обнов|собер|дай|скинь|нужно|надо|необходимо|срочно|до\s+(завтра|сегодня|\d)|к\s+(завтра|вечеру|утру|\d)|сегодня|завтра|дедлайн|срок|qil|tayyorla|yubor|tekshir|kerak)/i;
@@ -66,10 +66,12 @@ export async function ensureMember(env, from) {
   return getUser(env, from.id);
 }
 
+// Срок не указан → спрашиваем кнопками (опрос Виктора). Задача уже записана со сроком по умолчанию, кнопка его меняет.
+const dueRows = token => [DUE_CHOICES.slice(0, 2).map(([c, l]) => ({ text: '🕒 ' + l, callback_data: `g:${token}:du:${c}` })), DUE_CHOICES.slice(2).map(([c, l]) => ({ text: '🕒 ' + l, callback_data: `g:${token}:du:${c}` }))];
 const draftLine = (d, a) => `${esc(a?.full_name || '❓ исполнитель не понятен')} · ${esc(d.title)}\nСрок: ${d.dueText}${d.priority !== 'P2' ? ' · ' + d.priority : ''}`;
 
 /** Сообщение группы в режиме auto. Возвращает true, если бот что-то сделал. */
-export async function onAutoMessage(env, g, msg, { send, tg, notifyAssignee, groupNotice, fmt }) {
+export async function onAutoMessage(env, g, msg, { send, tg, notifyAssignee, groupNotice, fmt, submit }) {
   const text = String(msg.text || msg.caption || '').trim();
   const author = await ensureMember(env, msg.from);
   if (!text || !author) return false;
@@ -79,7 +81,9 @@ export async function onAutoMessage(env, g, msg, { send, tg, notifyAssignee, gro
     .bind(msg.chat.id, msg.message_id, author.tg_id, author.full_name, text.slice(0, 1500), msg.reply_to_message?.message_id || null, iso()).run();
   await env.DB.prepare('DELETE FROM group_msgs WHERE created_at < ?').bind(iso(Date.now() - 864e5)).run();
   // «Готово» исполнителя в ответ на карточку задачи → на проверку.
-  if (await doneFromReply(env, msg, author, text, { send })) return true;
+  if (await doneFromReply(env, msg, author, text, { send, submit })) return true;
+  // Ставят задачи только руководители (опрос Виктора 07.12) — сообщения остальных не разбираем.
+  if (!BOSS.includes(author.role)) return false;
   const users = (await activeUsers(env)).filter(u => u.tg_id !== author.tg_id);
   const people = findPeople(text, users);
   const replyPerson = replyFrom && !replyFrom.is_bot && replyFrom.id !== author.tg_id ? await getUser(env, replyFrom.id) : null;
@@ -87,10 +91,10 @@ export async function onAutoMessage(env, g, msg, { send, tg, notifyAssignee, gro
   const context = ((await env.DB.prepare('SELECT from_name, text FROM group_msgs WHERE chat_id=? AND msg_id<? ORDER BY msg_id DESC LIMIT 8').bind(msg.chat.id, msg.message_id).all()).results || []).reverse();
   const ai = await classify(env, { text, author: author.full_name, context, names: users.map(u => u.full_name) });
   if (!ai?.task || ai.confidence < 0.5) return false;
-  let assignee = (ai.assignee && findPeople(ai.assignee, users)[0]?.user) || people[0]?.user || replyPerson || null;
+  let assignee = (ai.assignee && findPeople(ai.assignee, users)[0]?.user) || people[0]?.user || replyPerson || routeFor(text, users)?.user || null;
   const due = parseDue(ai.due ? ai.due + ' ' + text : text);
   const d = { title: ai.title || makeTitle(text, people), description: 'Уточнит исполнитель: что считать готовым', priority: parsePriority(text) !== 'P2' ? parsePriority(text) : ai.priority,
-    due_at: due.due, dueText: fmt(due.due) + (due.explicit ? '' : ' (по умолчанию)'), author_id: author.tg_id, assignee_id: assignee?.tg_id || null, source_text: text, source_lang: 'ru', station: findStation(text) };
+    due_at: due.due, due_explicit: due.explicit, dueText: due.explicit ? fmt(due.due) : '❓ не указан', author_id: author.tg_id, assignee_id: assignee?.tg_id || null, source_text: text, source_lang: 'ru', station: findStation(text) };
   const token = tok();
   const sure = ai.confidence >= 0.75 && assignee && BOSS.includes(author.role);
   if (sure) {
@@ -99,40 +103,51 @@ export async function onAutoMessage(env, g, msg, { send, tg, notifyAssignee, gro
     await env.DB.prepare('INSERT INTO group_drafts(token,chat_id,msg_id,author_id,ticket_id,payload,created_at) VALUES(?,?,?,?,?,?,?)').bind(token, msg.chat.id, msg.message_id, author.tg_id, id, JSON.stringify(d), iso()).run();
     const t = await getTicket(env, id);
     await send(env, msg.chat.id, `✅ Записал ${ticketNo(id)}: ${draftLine(d, assignee)}`,
-      { inline_keyboard: [[{ text: '↩️ Отменить', callback_data: `g:${token}:undo` }, { text: '👤 Другой исполнитель', callback_data: `g:${token}:who` }]] },
+      { inline_keyboard: [...(d.due_explicit ? [] : dueRows(token)), [{ text: '↩️ Отменить', callback_data: `g:${token}:undo` }, { text: '👤 Другой исполнитель', callback_data: `g:${token}:who` }]] },
       { extra: { reply_parameters: { message_id: msg.message_id, allow_sending_without_reply: true } } });
     await notifyAssignee(env, t, author.tg_id);
     return true;
   }
   await env.DB.prepare('INSERT INTO group_drafts(token,chat_id,msg_id,author_id,payload,created_at) VALUES(?,?,?,?,?,?)').bind(token, msg.chat.id, msg.message_id, author.tg_id, JSON.stringify(d), iso()).run();
   await send(env, msg.chat.id, `📝 Похоже на задачу: ${draftLine(d, assignee)}`,
-    { inline_keyboard: [[{ text: '✅ Создать', callback_data: `g:${token}:ok` }, { text: '👤 Исполнитель', callback_data: `g:${token}:who` }, { text: '✖ Не задача', callback_data: `g:${token}:no` }]] },
+    { inline_keyboard: [...(d.due_explicit ? [] : dueRows(token)), [{ text: '✅ Создать', callback_data: `g:${token}:ok` }, { text: '👤 Исполнитель', callback_data: `g:${token}:who` }, { text: '✖ Не задача', callback_data: `g:${token}:no` }]] },
     { extra: { disable_notification: true, reply_parameters: { message_id: msg.message_id, allow_sending_without_reply: true } } });
   return true;
 }
 
 // Исполнитель ответил «готово / сделал» на карточку своей задачи в группе → «на проверке».
-async function doneFromReply(env, msg, u, text, { send }) {
+async function doneFromReply(env, msg, u, text, { send, submit }) {
   const rid = msg.reply_to_message?.message_id;
   if (!rid || !/^(готово|сделал[аи]?|выполнил[аи]?|сделано|done|tayyor|bajarildi)(?![а-яёa-z])/i.test(text)) return false;
   const m = String(msg.reply_to_message?.text || '').match(/EG-(\d{4,})/);
   if (!m) return false;
   const t = await getTicket(env, +m[1]);
   if (!t || t.assignee_id !== u.tg_id) return false;
-  const r = await applyAction(env, u, t.id, t.status === 'new' ? 'take' : 'review', text);
-  if (r.ok && t.status === 'new') await applyAction(env, u, t.id, 'review', text);
-  if (r.ok) await send(env, msg.chat.id, `📨 ${ticketNo(t.id)} на проверке у ${esc(t.author_name)}.`);
-  return r.ok;
+  // Сдача идёт через проверку ботом: замечания и вопросы — в личку исполнителю, в группе только итог.
+  const s = await submit(env, u, t, text.replace(/^(готово|сделал[аи]?|выполнил[аи]?|сделано|done|tayyor|bajarildi)[\s,.:!—-]*/i, '').trim());
+  if (s.pending) await send(env, msg.chat.id, `🧐 ${ticketNo(t.id)}: проверяю результат, замечания отправил ${esc(u.full_name)} в личку.`, undefined, { extra: { disable_notification: true } });
+  else if (s.ok) await send(env, msg.chat.id, `📨 ${s.text}`);
+  else await send(env, u.tg_id, s.text);
+  return true;
 }
 
 /** Кнопки карточек в группе: g:<token>:ok|no|undo|who|as:<tgId>. */
-export async function onGroupCallback(env, cq, { tg, notifyAssignee, fmt, send, notifyAfterAction }) {
+export async function onGroupCallback(env, cq, { tg, notifyAssignee, fmt, send, notifyAfterAction, submit }) {
   const ack = text => tg(env, 'answerCallbackQuery', { callback_query_id: cq.id, ...(text ? { text, show_alert: false } : {}) });
   // Кнопки задач в группе (напоминание): t:<id>:take|review — нажать может исполнитель или руководитель.
   const tm = String(cq.data || '').match(/^t:(\d+):(take|review)$/);
   if (tm) {
     const u = await getUser(env, cq.from.id);
     if (!u || u.role === 'pending') return ack('Сначала нажмите Start в личке с ботом');
+    if (tm[2] === 'review' && submit) {
+      const t = await getTicket(env, +tm[1]);
+      if (!t) return ack('Задача не найдена');
+      const s = await submit(env, u, t, '');
+      if (!s.ok && !s.pending) { const r = await send(env, u.tg_id, s.text); return ack(r?.ok ? 'Написал вам в личку' : 'Откройте бота и нажмите Start'); }
+      await ack('Отправлено на проверку');
+      if (s.ok && !s.pending) await send(env, cq.message.chat.id, `📨 ${esc(u.full_name)}: ${s.text}`, undefined, { extra: { disable_notification: true } });
+      return;
+    }
     const r = await applyAction(env, u, +tm[1], tm[2], 'из группы');
     if (!r.ok) return ack(r.error);
     await ack(tm[2] === 'take' ? 'Взято в работу' : 'Отправлено на проверку');
@@ -140,7 +155,7 @@ export async function onGroupCallback(env, cq, { tg, notifyAssignee, fmt, send, 
     if (send) await send(env, cq.message.chat.id, `${tm[2] === 'take' ? '▶️' : '📨'} ${esc(u.full_name)} ${r.text}: ${ticketNo(r.ticket.id)} · ${esc(r.ticket.title)}`, undefined, { ticket_id: r.ticket.id, kind: 'group_' + tm[2], extra: { disable_notification: true } });
     return;
   }
-  const m = String(cq.data || '').match(/^g:([0-9a-f]{12}):(ok|no|undo|who|as)(?::(\d+))?$/);
+  const m = String(cq.data || '').match(/^g:([0-9a-f]{12}):(ok|no|undo|who|as|du)(?::(\d+|d\d))?$/);
   if (!m) return ack();
   const dr = await env.DB.prepare('SELECT * FROM group_drafts WHERE token=?').bind(m[1]).first();
   if (!dr) return ack('Карточка устарела');
@@ -152,6 +167,22 @@ export async function onGroupCallback(env, cq, { tg, notifyAssignee, fmt, send, 
   if (m[2] === 'who') {
     const rows = users.filter(x => x.tg_id !== d.author_id).slice(0, 12).map(x => [{ text: x.full_name, callback_data: `g:${m[1]}:as:${x.tg_id}` }]);
     await ack(); return edit(`👤 Кому задача «${esc(d.title)}»?`, rows);
+  }
+  if (m[2] === 'du') {
+    const due = dueChoice(m[3]);
+    if (!due) return ack();
+    Object.assign(d, { due_at: due, due_explicit: true, dueText: fmt(due) });
+    await env.DB.prepare('UPDATE group_drafts SET payload=? WHERE token=?').bind(JSON.stringify(d), m[1]).run();
+    const a = users.find(x => x.tg_id === d.assignee_id);
+    if (dr.ticket_id > 0) {
+      await env.DB.prepare('UPDATE tickets SET due_at=?, updated_at=? WHERE id=?').bind(due, iso(), dr.ticket_id).run();
+      const t = await getTicket(env, dr.ticket_id);
+      if (send && t.assignee_id !== d.author_id) await send(env, t.assignee_id, `🕒 Срок по ${ticketNo(t.id)} · ${esc(t.title)}: ${fmt(due)}`, undefined, { ticket_id: t.id, kind: 'due_set' });
+      await ack('Срок поставлен');
+      return edit(`✅ Записал ${ticketNo(t.id)}: ${draftLine(d, a)}`, [[{ text: '↩️ Отменить', callback_data: `g:${m[1]}:undo` }]]);
+    }
+    await ack('Срок поставлен');
+    return edit(`📝 Похоже на задачу: ${draftLine(d, a)}`, [[{ text: '✅ Создать', callback_data: `g:${m[1]}:ok` }, { text: '👤 Исполнитель', callback_data: `g:${m[1]}:who` }, { text: '✖ Не задача', callback_data: `g:${m[1]}:no` }]]);
   }
   if (m[2] === 'no') { await env.DB.prepare('DELETE FROM group_drafts WHERE token=?').bind(m[1]).run(); await ack('Ок'); return tg(env, 'deleteMessage', { chat_id: chat, message_id: mid }).catch(() => {}); }
   if (m[2] === 'undo') {
