@@ -49,3 +49,71 @@ test('Energo-Tech: бота добавил админ, потом владеле
   assert.equal(sent.length, before);
   assert.equal((await env.DB.prepare('SELECT active, mode FROM tg_groups WHERE chat_id=?').bind(TECH.id).first()).active, 1);
 });
+
+import { applyRules, statusDigest, morningDigest } from '../src/tech.mjs';
+const H = 3600e3;
+async function rulesEnv() {
+  resetSchemaFlag(); const { env, sent } = makeEnv(); env.BOT_USERNAME = 'EnerGosdbot'; env.ADMIN_TELEGRAM_ID = '1';
+  await ensureSchema(env); await handleUpdate(env, msg(ADMIN, '/start'));
+  const now = new Date().toISOString();
+  await env.DB.prepare("INSERT INTO users(tg_id,full_name,username,role,department,created_at) VALUES(913551,'Alibek Kussainov','alibekl','manager','Продукт/IT',?),(785373094,'Озод',NULL,'manager','Развитие',?)").bind(now, now).run();
+  await handleUpdate(env, added());
+  return { env, sent };
+}
+const J = (st, place, c, e, v, ts) => `Станция EVSE_${c}_energo00${st} ${place}, EnerGo ${st} прислала статус Faulted\n\n${JSON.stringify({ connectorId: c, errorCode: e, status: 'Faulted', timestamp: ts, vendorErrorCode: v })}`;
+
+test('Правило 2: серьёзный код → задача Алибеку с переходом к Озоду, вторая ошибка не плодит задачу', async () => {
+  const { env, sent } = await rulesEnv();
+  const t0 = new Date().toISOString();
+  await handleUpdate(env, st(J(44, 'Ташкент', 1, 'OtherError', 'ModuleCommunicationFailure', t0)));
+  await handleUpdate(env, st(J(44, 'Ташкент', 2, 'OtherError', 'chargeerror', t0)));
+  const tk = (await env.DB.prepare('SELECT * FROM tickets').all()).results;
+  assert.equal(tk.length, 1);
+  assert.equal(tk[0].assignee_id, 913551); assert.equal(tk[0].next_assignee, 785373094); assert.equal(tk[0].station, 'EnerGo 44');
+  assert.match(tk[0].description, /Energo-Tech за 24 ч/);
+  assert.ok(sent.some(s => s.chat_id === 913551 && /Energo-Tech: задача по станции/.test(s.text)));
+  assert.ok(!sent.some(s => s.chat_id === TECH.id && s.method === 'sendMessage'), 'в группу не пишем');
+});
+test('Правило 3: аварийная кнопка → Озоду; правило 4: свет и связь — только через 3 часа', async () => {
+  const { env } = await rulesEnv();
+  const now = Date.now(), ago = h => new Date(now - h * H).toISOString();
+  await handleUpdate(env, st(J(6, 'Бекабад', 1, 'OtherError', 'EmergencyStopFault', ago(0))));
+  let tk = (await env.DB.prepare('SELECT * FROM tickets').all()).results;
+  assert.equal(tk.length, 1); assert.equal(tk[0].assignee_id, 785373094);
+  await handleUpdate(env, st(J(9, 'Самарканд', 1, 'OtherError', 'AcPowerLoss', ago(1))));
+  await handleUpdate(env, st(J(9, 'Самарканд', 1, 'OtherError', 'AcPowerLoss', ago(0.5))));
+  assert.equal((await env.DB.prepare('SELECT COUNT(*) c FROM tickets').first()).c, 1, 'час без света — не задача');
+  await handleUpdate(env, st(J(22, 'Ургут', 2, 'OtherError', 'CCUcommunicationfailure', ago(4))));
+  await handleUpdate(env, st(J(22, 'Ургут', 2, 'OtherError', 'CCUcommunicationfailure', ago(0))));
+  tk = (await env.DB.prepare("SELECT * FROM tickets WHERE station='EnerGo 22'").all()).results;
+  assert.equal(tk.length, 1); assert.equal(tk[0].assignee_id, 913551);
+});
+test('Массовое отключение света в районе — не задача', async () => {
+  const { env } = await rulesEnv();
+  const now = Date.now(), ago = h => new Date(now - h * H).toISOString();
+  for (const s of [60, 61]) await handleUpdate(env, st(J(s, 'Самаркандская область', 1, 'OtherError', 'AcPowerLoss', ago(0.2))));
+  await handleUpdate(env, st(J(62, 'Самаркандская область', 1, 'OtherError', 'AcPowerLoss', ago(4))));
+  await handleUpdate(env, st(J(62, 'Самаркандская область', 1, 'OtherError', 'AcPowerLoss', ago(0))));
+  assert.equal((await env.DB.prepare('SELECT COUNT(*) c FROM tickets').first()).c, 0);
+});
+test('Правило 1: обычная задача по станции получает статусы; правило 5: сводка 09:00', async () => {
+  const { env, sent } = await rulesEnv();
+  const now = Date.now(), ago = h => new Date(now - h * H).toISOString();
+  await handleUpdate(env, st(J(2, 'Ташкент', 1, 'ConnectorLockFailure', null, ago(5))));
+  await handleUpdate(env, st(J(2, 'Ташкент', 1, 'ConnectorLockFailure', null, ago(1))));
+  const { createTicket } = await import('../src/db.mjs');
+  const id = await createTicket(env, { title: 'Клиент: станция не заряжает', description: 'жалоба', priority: 'P2', due_at: ago(-5), author_id: 1, assignee_id: 913551, station: 'EnerGo 2' });
+  const t = await env.DB.prepare('SELECT description FROM tickets WHERE id=?').bind(id).first();
+  assert.match(t.description, /ConnectorLockFailure ×2/);
+  const r = await morningDigest(env, { send: async (e, chat, text) => sent.push({ chat_id: chat, text }) });
+  assert.equal(r.long, 1);
+  assert.ok(sent.some(s => s.chat_id === 785373094 && /EnerGo 2.*4 ч/.test(s.text)));
+});
+test('Повтор ошибки по станции с открытой автозадачей — запись в историю, без новой задачи', async () => {
+  const { env } = await rulesEnv();
+  const t0 = new Date().toISOString();
+  await handleUpdate(env, st(J(44, 'Ташкент', 1, 'OtherError', 'ModuleCommunicationFailure', t0)));
+  await handleUpdate(env, st(J(44, 'Ташкент', 1, 'OtherError', 'ModuleCommunicationFailure', t0)));
+  assert.equal((await env.DB.prepare('SELECT COUNT(*) c FROM tickets').first()).c, 1);
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) c FROM events WHERE event_type='station_status'").first()).c, 1);
+});

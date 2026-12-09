@@ -63,6 +63,12 @@ export async function addEvent(env, ticketId, actorId, type, detail = '') {
 }
 export async function createTicket(env, d) {
   const now = iso();
+  // Задача по станции получает статусы Energo-Tech за сутки (правило 1, Анатолий 09.12).
+  const stNo = +String(d.station || '').match(/(\d+)/)?.[1] || 0;
+  if (stNo && !/^\[Energo-Tech\]/.test(d.title || '') && !/Energo-Tech за/.test(d.description || '')) {
+    const dg = await (await import('./tech.mjs')).statusDigest(env, stNo).catch(() => '');
+    if (dg) d = { ...d, description: `${d.description || ''}\n\n${dg}`.trim() };
+  }
   const r = await env.DB.prepare(`INSERT INTO tickets(title,description,priority,due_at,author_id,assignee_id,status,station,created_at,updated_at)
     VALUES(?,?,?,?,?,?,'new',?,?,?)`).bind(d.title, d.description, d.priority, d.due_at, d.author_id, d.assignee_id, d.station || null, now, now).run();
   const id = r.meta.last_row_id;

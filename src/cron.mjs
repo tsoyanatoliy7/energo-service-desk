@@ -6,6 +6,7 @@ import { activeGroups } from './groups.mjs';
 import { syncDir } from './teamdir.mjs';
 import { escalators, isOwner } from './review.mjs';
 import { sweepGroups } from './autotask.mjs';
+import { morningDigest } from './tech.mjs';
 
 const H = 3600e3;
 const esc = s => String(s ?? '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
@@ -111,6 +112,7 @@ export async function reports(env, weekly) {
   if (env.REPORT_CHAT_ID) await send(env, env.REPORT_CHAT_ID, await reportText(env, { role: 'admin' }, weekly));
   for (const g of (await activeGroups(env)).filter(g => !g.allday)) await send(env, g.chat_id, await reportText(env, g.department === 'Руководство' ? { role: 'admin' } : { role: 'manager', department: g.department }, weekly));
   if (!weekly) await personal(env);
+  await morningDigest(env, { send }, weekly).catch(e => console.error('tech digest', e?.stack || e));
 }
 
 // Утром каждому — его открытые задачи (опрос Виктора 07.12). Нет задач — не пишем.
