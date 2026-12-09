@@ -3,7 +3,8 @@ import { onTechMessage, onOfflineMessage, ruleFor } from './tech.mjs';
 import { onCcMessage, stationReport } from './learn.mjs';
 import { isPayment, handlePayment } from './payments.mjs';
 import { onGroupCallback } from './autotask.mjs';
-import { dirPerson, deskRole, isDeskAdmin } from './teamdir.mjs';
+import { dirPerson, deskRole, isDeskAdmin, isStaff } from './teamdir.mjs';
+import { onClientMessage } from './client.mjs';
 import { hideRe, mentions, hiddenForChat, scrubMessage } from './hidden.mjs';
 import { rosterMatch } from './team.mjs';
 import { confirmLogin } from './tglogin.mjs';
@@ -433,6 +434,12 @@ export async function handleUpdate(env, upd) {
   const from = upd.message?.from || upd.callback_query?.from;
   if (!from || from.is_bot) return;
   const chatType = upd.message?.chat?.type || upd.callback_query?.message?.chat?.type;
+  // Белый список: бот работает только с сотрудниками из справочника сайта. Клиентам в группах — тишина, в личке — поддержка.
+  if (!(await isStaff(env, from.id))) {
+    if (upd.callback_query) return tg(env, 'answerCallbackQuery', { callback_query_id: upd.callback_query.id }).catch(() => {});
+    if (chatType === 'private') return onClientMessage(env, upd.message, { send });
+    return;
+  }
   if (upd.message && (chatType === 'group' || chatType === 'supergroup')) return onGroupMessage(env, upd.message, { send, tg, handleText, notifyAssignee, fmt, submit });
   if (upd.callback_query && (chatType === 'group' || chatType === 'supergroup')) return onGroupCallback(env, upd.callback_query, { tg, notifyAssignee, fmt, send, notifyAfterAction, submit });
   if (chatType && chatType !== 'private') return;

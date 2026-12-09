@@ -55,3 +55,20 @@ test('Нет снимка (или в нём нет ни одного desk_admin)
   assert.equal(await isDeskAdmin(env, 9), true);
   assert.deepEqual(await syncDir(env), { skipped: true });
 });
+
+test('Белый список: клиент (нет в справочнике) не получает служебного, в группе бот молчит', async () => {
+  const { env, sent } = await setup();
+  const G = { id: -100777, type: 'supergroup', title: 'Клиенты EnerGo' };
+  await env.DB.prepare("INSERT INTO tg_groups(chat_id,title,department,active,created_at) VALUES(?,?,'Общее',1,?)").bind(G.id, G.title, new Date().toISOString()).run();
+  const before = sent.length;
+  await handleUpdate(env, { update_id: 99001, message: { message_id: 1, from: { id: 4242, first_name: 'Клиент' }, chat: G, text: '@EnerGosdbot станция не работает' } });
+  await handleUpdate(env, { update_id: 99002, callback_query: { id: 'q', from: { id: 4242, first_name: 'Клиент' }, data: 't:1:take', message: { message_id: 2, chat: G } } });
+  assert.equal(sent.filter(s => s.chat_id === G.id || s.method === 'sendMessage' && s.chat_id === G.id).length, 0);
+  await handleUpdate(env, msg({ id: 4242, name: 'Client' }, '/start'));
+  await handleUpdate(env, msg({ id: 4242, name: 'Client' }, 'EnerGo 44'));
+  const toClient = sent.slice(before).filter(s => s.chat_id === 4242);
+  assert.equal(toClient.length, 1, 'одна строка поддержки, не чаще раза в 12 ч');
+  assert.match(toClient[0].text, /поддержк/); assert.doesNotMatch(toClient[0].text, /EnerGo 44/);
+  assert.equal(await role(env, 4242), null, 'клиент не заводится в базе');
+  assert.ok(!sent.some(s => /просит доступ/.test(s.text || '')));
+});

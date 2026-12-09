@@ -63,3 +63,11 @@ export async function isDeskAdmin(env, tgId) {
   if (da !== undefined) return da;
   return String(env.ADMIN_TELEGRAM_ID || '').split(',').map(s => s.trim()).includes(String(tgId));
 }
+
+/** Белый список (Анатолий 09.12): сотрудник = есть в справочнике сайта energoexpress.uz с привязанным Telegram.
+ *  Без снимка справочника: true (решаем по-старому, через подтверждение доступа). */
+export async function isStaff(env, tgId) {
+  const p = await dirPerson(env, tgId);
+  if (p === undefined) return true;
+  return !!p;
+}
