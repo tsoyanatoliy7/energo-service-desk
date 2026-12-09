@@ -29,6 +29,8 @@ export async function ensureSchema(env) {
   for (const sql of AUTO_MIGRATIONS) await env.DB.prepare(sql).run().catch(() => {}); // колонка уже есть
   const { LEARN_SCHEMA } = await import('./learn.mjs');
   for (const sql of LEARN_SCHEMA) await env.DB.prepare(sql).run();
+  const { INTAKE_SCHEMA } = await import('./intake.mjs');
+  for (const sql of INTAKE_SCHEMA) await env.DB.prepare(sql).run();
   const { TECH_SCHEMA, TECH_MIGRATIONS } = await import('./tech.mjs');
   for (const sql of TECH_SCHEMA) await env.DB.prepare(sql).run();
   for (const sql of TECH_MIGRATIONS) await env.DB.prepare(sql).run().catch(() => {});

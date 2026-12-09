@@ -28,7 +28,7 @@ export function guessDepartment(title) {
 
 export async function activeGroups(env, department) {
   // Группа статусов станций (mode tech) — только для наблюдения: ни новостей, ни отчётов.
-  const q = department ? env.DB.prepare("SELECT * FROM tg_groups WHERE active=1 AND COALESCE(mode,'') NOT IN ('tech','cc') AND department=?").bind(department) : env.DB.prepare("SELECT * FROM tg_groups WHERE active=1 AND COALESCE(mode,'') NOT IN ('tech','cc')");
+  const q = department ? env.DB.prepare("SELECT * FROM tg_groups WHERE active=1 AND COALESCE(mode,'') NOT IN ('tech','cc','intake') AND department=?").bind(department) : env.DB.prepare("SELECT * FROM tg_groups WHERE active=1 AND COALESCE(mode,'') NOT IN ('tech','cc','intake')");
   return (await q.all()).results || [];
 }
 

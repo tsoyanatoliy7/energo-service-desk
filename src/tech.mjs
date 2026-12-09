@@ -71,7 +71,7 @@ export async function onOfflineMessage(env, text, now = Date.now()) {
   return nums.length > 0;
 }
 
-async function person(env, re) {
+export async function person(env, re) {
   const rows = (await env.DB.prepare("SELECT * FROM users WHERE role<>'pending'").all()).results || [];
   return rows.find(u => re.test(u.full_name || '') || re.test(u.username || '')) || null;
 }

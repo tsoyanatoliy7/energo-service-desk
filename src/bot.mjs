@@ -5,6 +5,7 @@ import { isPayment, handlePayment } from './payments.mjs';
 import { onGroupCallback } from './autotask.mjs';
 import { dirPerson, deskRole, isDeskAdmin, isStaff } from './teamdir.mjs';
 import { onClientMessage } from './client.mjs';
+import { onIntakeMessage } from './intake.mjs';
 import { hideRe, mentions, hiddenForChat, scrubMessage } from './hidden.mjs';
 import { rosterMatch } from './team.mjs';
 import { confirmLogin } from './tglogin.mjs';
@@ -427,8 +428,9 @@ export async function handleUpdate(env, upd) {
   if (upd.my_chat_member) return onMyChatMember(env, upd.my_chat_member, { send, tg });
   if (upd.message && ['group', 'supergroup'].includes(upd.message.chat?.type)) {
     // Группа статусов станций: пишет другой бот (EnergoBot), поэтому проверяем до отсева ботов.
-    const tg0 = await env.DB.prepare("SELECT mode FROM tg_groups WHERE chat_id=? AND active=1 AND mode IN ('tech','cc')").bind(upd.message.chat.id).first().catch(() => null);
+    const tg0 = await env.DB.prepare("SELECT mode FROM tg_groups WHERE chat_id=? AND active=1 AND mode IN ('tech','cc','intake')").bind(upd.message.chat.id).first().catch(() => null);
     if (tg0?.mode === 'cc') return onCcMessage(env, upd.message);
+    if (tg0?.mode === 'intake') { if (upd.message.from?.is_bot) return; return onIntakeMessage(env, upd.message, { notifyAssignee }); }
     if (tg0) { const tx = upd.message.text || upd.message.caption || ''; if (await onOfflineMessage(env, tx)) return; return onTechMessage(env, upd.message, Date.now(), { notifyAssignee }); }
   }
   const from = upd.message?.from || upd.callback_query?.from;
