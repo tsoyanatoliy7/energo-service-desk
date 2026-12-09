@@ -68,6 +68,8 @@ export async function isDeskAdmin(env, tgId) {
  *  Без снимка справочника: true (решаем по-старому, через подтверждение доступа). */
 export async function isStaff(env, tgId) {
   const p = await dirPerson(env, tgId);
-  if (p === undefined) return true;
-  return !!p;
+  if (p === undefined || p) return true;
+  // Уже подтверждённые в боте сотрудники (до белого списка) остаются, пока их не привяжут на сайте; новых — только через сайт.
+  const u = await env.DB.prepare("SELECT role FROM users WHERE tg_id=? AND role!='pending'").bind(tgId).first().catch(() => null);
+  return !!u;
 }
