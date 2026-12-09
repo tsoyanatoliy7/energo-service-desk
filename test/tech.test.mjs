@@ -39,3 +39,13 @@ test('Energo-Tech: бот молча пишет статусы, в группу 
   const s = await techSummary(env, 7);
   assert.equal(s.byStation[0].station_no, 84); assert.equal(s.byStation[0].faulted, 2);
 });
+
+test('Energo-Tech: бота добавил админ, потом владелец группы (не админ SD) сделал его администратором — бот остаётся и молчит', async () => {
+  resetSchemaFlag(); const { env, sent } = makeEnv(); env.BOT_USERNAME = 'EnerGosdbot'; env.ADMIN_TELEGRAM_ID = '1';
+  await ensureSchema(env); await handleUpdate(env, msg(ADMIN, '/start'));
+  const before = sent.length;
+  await handleUpdate(env, { update_id: ++n, my_chat_member: { chat: TECH, from: { id: ADMIN.id, first_name: ADMIN.name }, old_chat_member: { status: 'left' }, new_chat_member: { status: 'member', user: { id: 777, is_bot: true } } } });
+  await handleUpdate(env, { update_id: ++n, my_chat_member: { chat: TECH, from: { id: 42, first_name: 'Евгений' }, old_chat_member: { status: 'member' }, new_chat_member: { status: 'administrator', user: { id: 777, is_bot: true } } } });
+  assert.equal(sent.length, before);
+  assert.equal((await env.DB.prepare('SELECT active, mode FROM tg_groups WHERE chat_id=?').bind(TECH.id).first()).active, 1);
+});

@@ -38,6 +38,12 @@ export async function onMyChatMember(env, mcm, { send, tg }) {
   const st = mcm.new_chat_member?.status;
   if (st === 'left' || st === 'kicked') { await env.DB.prepare('UPDATE tg_groups SET active=0 WHERE chat_id=?').bind(chat.id).run(); return; }
   if (st !== 'member' && st !== 'administrator') return;
+  // Бот уже в группе и его просто повысили/понизили (например, владелец группы сделал админом) — ничего не делаем.
+  const was = mcm.old_chat_member?.status;
+  if (was === 'member' || was === 'administrator' || was === 'restricted') {
+    const known = await env.DB.prepare('SELECT 1 FROM tg_groups WHERE chat_id=? AND active=1').bind(chat.id).first();
+    if (known) return;
+  }
   if (/оплат|плат[её]ж|сч[её]т|to['ʻ’`]?lov|EnerGoDoc/i.test(chat.title || '') || (env.PAY_CHAT_ID && String(chat.id) === String(env.PAY_CHAT_ID))) {
     await send(env, chat.id, 'Здесь работает бот оплат. Service Desk в группу оплат не подключается, чтобы не дублировать сообщения. Выхожу.');
     await tg(env, 'leaveChat', { chat_id: chat.id }).catch(() => {});
