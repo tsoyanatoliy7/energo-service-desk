@@ -9,6 +9,7 @@ import { DEPARTMENTS } from './team.mjs';
 import { isDeskAdmin } from './teamdir.mjs';
 import { isOwner } from './review.mjs';
 import { isTechTitle } from './tech.mjs';
+import { isCcTitle, takeJoinMode } from './learn.mjs';
 
 export const GROUP_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS tg_groups (chat_id INTEGER PRIMARY KEY, title TEXT NOT NULL, department TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, added_by INTEGER, created_at TEXT NOT NULL)`,
@@ -27,7 +28,7 @@ export function guessDepartment(title) {
 
 export async function activeGroups(env, department) {
   // Группа статусов станций (mode tech) — только для наблюдения: ни новостей, ни отчётов.
-  const q = department ? env.DB.prepare("SELECT * FROM tg_groups WHERE active=1 AND COALESCE(mode,'')<>'tech' AND department=?").bind(department) : env.DB.prepare("SELECT * FROM tg_groups WHERE active=1 AND COALESCE(mode,'')<>'tech'");
+  const q = department ? env.DB.prepare("SELECT * FROM tg_groups WHERE active=1 AND COALESCE(mode,'') NOT IN ('tech','cc') AND department=?").bind(department) : env.DB.prepare("SELECT * FROM tg_groups WHERE active=1 AND COALESCE(mode,'') NOT IN ('tech','cc')");
   return (await q.all()).results || [];
 }
 
@@ -56,10 +57,11 @@ export async function onMyChatMember(env, mcm, { send, tg }) {
     await tg(env, 'leaveChat', { chat_id: chat.id }).catch(() => {});
     return;
   }
-  if (isTechTitle(chat.title)) {
-    // Energo-Tech: молча записываем статусы станций, в группу не пишем (Анатолий 09.12).
-    await env.DB.prepare(`INSERT INTO tg_groups(chat_id,title,department,active,auto,mode,added_by,created_at) VALUES(?,?,?,1,0,'tech',?,?)
-      ON CONFLICT(chat_id) DO UPDATE SET title=excluded.title, active=1, auto=0, mode='tech'`).bind(chat.id, String(chat.title || '').slice(0, 120), 'Продукт/IT', mcm.from.id, iso()).run();
+  // Тихие группы (Анатолий 09.12): Energo-Tech — статусы станций; колл-центр — жалобы по станциям. Бот туда не пишет.
+  const silent = isTechTitle(chat.title) ? 'tech' : (await takeJoinMode(env)) || (isCcTitle(chat.title) ? 'cc' : null);
+  if (silent === 'tech' || silent === 'cc') {
+    await env.DB.prepare(`INSERT INTO tg_groups(chat_id,title,department,active,auto,mode,added_by,created_at) VALUES(?,?,?,1,0,?,?,?)
+      ON CONFLICT(chat_id) DO UPDATE SET title=excluded.title, active=1, auto=0, mode=excluded.mode`).bind(chat.id, String(chat.title || '').slice(0, 120), 'Продукт/IT', silent, mcm.from.id, iso()).run();
     return;
   }
   const dep = guessDepartment(chat.title);

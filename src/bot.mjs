@@ -1,5 +1,6 @@
 import { onMyChatMember, onGroupMessage, groupNotice } from './groups.mjs';
-import { onTechMessage, onOfflineMessage } from './tech.mjs';
+import { onTechMessage, onOfflineMessage, ruleFor } from './tech.mjs';
+import { onCcMessage, stationReport } from './learn.mjs';
 import { isPayment, handlePayment } from './payments.mjs';
 import { onGroupCallback } from './autotask.mjs';
 import { dirPerson, deskRole, isDeskAdmin } from './teamdir.mjs';
@@ -425,7 +426,8 @@ export async function handleUpdate(env, upd) {
   if (upd.my_chat_member) return onMyChatMember(env, upd.my_chat_member, { send, tg });
   if (upd.message && ['group', 'supergroup'].includes(upd.message.chat?.type)) {
     // Группа статусов станций: пишет другой бот (EnergoBot), поэтому проверяем до отсева ботов.
-    const tg0 = await env.DB.prepare("SELECT 1 FROM tg_groups WHERE chat_id=? AND active=1 AND mode='tech'").bind(upd.message.chat.id).first().catch(() => null);
+    const tg0 = await env.DB.prepare("SELECT mode FROM tg_groups WHERE chat_id=? AND active=1 AND mode IN ('tech','cc')").bind(upd.message.chat.id).first().catch(() => null);
+    if (tg0?.mode === 'cc') return onCcMessage(env, upd.message);
     if (tg0) { const tx = upd.message.text || upd.message.caption || ''; if (await onOfflineMessage(env, tx)) return; return onTechMessage(env, upd.message, Date.now(), { notifyAssignee }); }
   }
   const from = upd.message?.from || upd.callback_query?.from;
@@ -464,6 +466,9 @@ export async function handleUpdate(env, upd) {
     if (r === 'not_admin') return send(env, from.id, 'Вход в админку есть только у администраторов.');
     return send(env, from.id, 'Ссылка для входа устарела. Нажмите «Войти через Telegram» на странице ещё раз.');
   }
+  // Карточка станции (база проблем): «EnerGo 44», «станция 44», «/st 44» — руководителям.
+  const sq = text.match(/^(?:\/st(?:ation)?\s*|станци[яи]\s*№?\s*|energo\s*-?\s*|эз?с\s*)(\d{1,3})\s*\??$/i);
+  if (sq && ['admin', 'director', 'manager'].includes(u.role)) return send(env, from.id, await stationReport(env, +sq[1], Date.now(), { ruleFor }));
   if (/^\/(start|help)/.test(text)) return send(env, from.id, helpText(u));
   if (/^\/id/.test(text)) return send(env, from.id, `Ваш Telegram ID: ${from.id}`);
   if (/^\/tasks/.test(text)) return handleText(env, u, from.id, 'мои задачи');

@@ -1,0 +1,70 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { makeEnv, msg } from './fake.mjs';
+import { ensureSchema, resetSchemaFlag, createTicket, applyAction, getUser } from '../src/db.mjs';
+import { handleUpdate } from '../src/bot.mjs';
+import { mask, parseComplaint } from '../src/learn.mjs';
+
+const ADMIN = { id: 1, name: 'Анатолий' };
+const CC = { id: -100888, type: 'supergroup', title: 'EnerGo x Top Contact' };
+let n = 20000;
+const FORM = 'ФИ: Бегзод Контактный номер: +998 90 123 45 67 Тип обращения: Обращение Вид обращение: Станция не работает Номер локации: EnerGo 44 - Ойбек МФЙ Номер коннектора: 2 Суть обращения: Клиент сообщает что станция не работает, экран горит, авто 01 A 123 BC';
+
+test('Маскировка персональных данных и разбор заявки колл-центра', () => {
+  const m = mask(FORM);
+  assert.doesNotMatch(m, /Бегзод|123 45 67|01 A 123 BC/);
+  const c = parseComplaint(FORM);
+  assert.equal(c.station_no, 44); assert.equal(c.kind, 'Станция не работает');
+  assert.match(c.summary, /экран горит/); assert.doesNotMatch(c.summary, /Бегзод|\+998/);
+});
+
+async function setup() {
+  resetSchemaFlag(); const { env, sent } = makeEnv(); env.BOT_USERNAME = 'EnerGosdbot'; env.ADMIN_TELEGRAM_ID = '1';
+  await ensureSchema(env); await handleUpdate(env, msg(ADMIN, '/start'));
+  return { env, sent };
+}
+const join = () => ({ update_id: ++n, my_chat_member: { chat: CC, from: { id: 1, first_name: 'Анатолий' }, old_chat_member: { status: 'left' }, new_chat_member: { status: 'administrator', user: { id: 777, is_bot: true } } } });
+const cm = (text, from, extra = {}) => ({ update_id: ++n, message: { message_id: n, from, chat: CC, text, ...extra } });
+
+test('Группа колл-центра: бот молча пишет жалобы и ответы команды; карточка станции по запросу', async () => {
+  const { env, sent } = await setup();
+  const before = sent.length;
+  await handleUpdate(env, join());
+  assert.equal((await env.DB.prepare('SELECT mode FROM tg_groups WHERE chat_id=?').bind(CC.id).first()).mode, 'cc');
+  const f = cm(FORM, { id: 50, is_bot: true, first_name: 'Applications' });
+  await handleUpdate(env, f);
+  await handleUpdate(env, cm('Перезагрузил, пусть попробует', { id: 60, first_name: 'Alibek' }, { reply_to_message: { message_id: f.message.message_id } }));
+  await handleUpdate(env, cm('просто болтовня', { id: 61, first_name: 'Оператор' }));
+  assert.equal(sent.length, before, 'в группу ничего не пишем');
+  const r = await env.DB.prepare('SELECT * FROM station_complaints').first();
+  assert.equal(r.station_no, 44); assert.match(r.answer, /Перезагрузил/); assert.equal(r.answered_by, 'Alibek');
+  assert.equal((await env.DB.prepare('SELECT COUNT(*) c FROM tickets').first()).c, 0);
+  await handleUpdate(env, msg(ADMIN, 'EnerGo 44'));
+  assert.match(sent.at(-1).text, /EnerGo 44[\s\S]*Станция не работает: 1[\s\S]*Перезагрузил/);
+});
+
+test('Подключение по флагу: следующая группа входит в тихом режиме cc', async () => {
+  const { env, sent } = await setup();
+  await env.DB.prepare("INSERT INTO bot_settings(k,v,at) VALUES('next_join_mode','cc',?)").bind(new Date().toISOString()).run();
+  const G = { id: -100999, type: 'supergroup', title: 'Группа без подсказки в названии' };
+  const before = sent.length;
+  await handleUpdate(env, { update_id: ++n, my_chat_member: { chat: G, from: { id: 1, first_name: 'Анатолий' }, old_chat_member: { status: 'left' }, new_chat_member: { status: 'member', user: { id: 777, is_bot: true } } } });
+  assert.equal((await env.DB.prepare('SELECT mode FROM tg_groups WHERE chat_id=?').bind(G.id).first()).mode, 'cc');
+  assert.equal(sent.length, before);
+});
+
+test('Самообучение: принятая задача по станции → «чем чинили» в карточке станции', async () => {
+  const { env, sent } = await setup();
+  const now = new Date().toISOString();
+  await env.DB.prepare("INSERT INTO users(tg_id,full_name,role,department,created_at) VALUES(5,'Тимран','employee','Развитие',?)").bind(now).run();
+  const id = await createTicket(env, { title: 'EnerGo 22: не идёт заряд', description: 'жалоба', priority: 'P2', due_at: now, author_id: 1, assignee_id: 5, station: 'EnerGo 22' });
+  const tim = await getUser(env, 5), adm = await getUser(env, 1);
+  await applyAction(env, tim, id, 'take');
+  await applyAction(env, tim, id, 'review', 'заменил предохранитель силового модуля');
+  const r = await applyAction(env, adm, id, 'accept');
+  assert.ok(r.ok);
+  const fx = await env.DB.prepare('SELECT * FROM station_fixes').first();
+  assert.equal(fx.station_no, 22); assert.match(fx.fix, /предохранитель/);
+  await handleUpdate(env, msg(ADMIN, 'станция 22'));
+  assert.match(sent.at(-1).text, /Чем чинили[\s\S]*предохранитель/);
+});

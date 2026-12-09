@@ -27,6 +27,8 @@ export async function ensureSchema(env) {
   for (const sql of AUTO_SCHEMA) await env.DB.prepare(sql).run();
   await env.DB.prepare((await import('./review.mjs')).REVIEW_SCHEMA).run();
   for (const sql of AUTO_MIGRATIONS) await env.DB.prepare(sql).run().catch(() => {}); // колонка уже есть
+  const { LEARN_SCHEMA } = await import('./learn.mjs');
+  for (const sql of LEARN_SCHEMA) await env.DB.prepare(sql).run();
   const { TECH_SCHEMA, TECH_MIGRATIONS } = await import('./tech.mjs');
   for (const sql of TECH_SCHEMA) await env.DB.prepare(sql).run();
   for (const sql of TECH_MIGRATIONS) await env.DB.prepare(sql).run().catch(() => {});
@@ -107,5 +109,8 @@ export async function applyAction(env, user, ticketId, action, detail = '') {
     .bind(a.to, now, a.to === 'closed' ? now : null, action === 'block' ? (detail || 'без причины') : (a.to === 'in_progress' ? null : t.block_reason), ticketId, t.status).run();
   if (!r.meta.changes) return { ok: false, error: 'Задачу только что изменил кто-то другой, обновите' };
   await addEvent(env, ticketId, user.tg_id, action, detail);
-  return { ok: true, ticket: await getTicket(env, ticketId), text: a.ru };
+  const nt = await getTicket(env, ticketId);
+  // Самообучение (Анатолий 09.12): принятая задача по станции → «проблема → диагноз → что сделали».
+  if (a.to === 'closed' && nt?.station) await (await import('./learn.mjs')).recordFix(env, nt).catch(e => console.error('learn', e?.stack || e));
+  return { ok: true, ticket: nt, text: a.ru };
 }
