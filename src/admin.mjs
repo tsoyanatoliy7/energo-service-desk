@@ -53,6 +53,10 @@ async function adminApi(req, env, path, auth, hide) {
     }
     return json({ now: iso(), tasks, people, stations });
   }
+  if (m === 'GET' && path === '/desk/api/station-status') {
+    const { techSummary } = await import('./tech.mjs');
+    return json(await techSummary(env, Math.min(+new URL(req.url).searchParams.get('days') || 7, 90)));
+  }
   let r = path.match(/^\/desk\/api\/tasks\/(\d+)$/);
   if (m === 'GET' && r) {
     const t = await getTicket(env, +r[1]);

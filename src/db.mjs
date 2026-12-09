@@ -27,6 +27,9 @@ export async function ensureSchema(env) {
   for (const sql of AUTO_SCHEMA) await env.DB.prepare(sql).run();
   await env.DB.prepare((await import('./review.mjs')).REVIEW_SCHEMA).run();
   for (const sql of AUTO_MIGRATIONS) await env.DB.prepare(sql).run().catch(() => {}); // колонка уже есть
+  const { TECH_SCHEMA, TECH_MIGRATIONS } = await import('./tech.mjs');
+  for (const sql of TECH_SCHEMA) await env.DB.prepare(sql).run();
+  for (const sql of TECH_MIGRATIONS) await env.DB.prepare(sql).run().catch(() => {});
   const c = await env.DB.prepare('SELECT COUNT(*) AS n FROM stations').first();
   // Один batch вместо 109 отдельных запросов: на бесплатном тарифе лимит 50 подзапросов на вызов.
   if (!c || c.n < STATIONS.length) {

@@ -1,4 +1,5 @@
 import { onMyChatMember, onGroupMessage, groupNotice } from './groups.mjs';
+import { onTechMessage } from './tech.mjs';
 import { isPayment, handlePayment } from './payments.mjs';
 import { onGroupCallback } from './autotask.mjs';
 import { dirPerson, deskRole, isDeskAdmin } from './teamdir.mjs';
@@ -422,6 +423,11 @@ export async function handleUpdate(env, upd) {
   const seen = await env.DB.prepare('INSERT OR IGNORE INTO processed_updates(update_id,created_at) VALUES(?,?)').bind(upd.update_id, iso()).run();
   if (!seen.meta.changes) return; // дубль от Telegram
   if (upd.my_chat_member) return onMyChatMember(env, upd.my_chat_member, { send, tg });
+  if (upd.message && ['group', 'supergroup'].includes(upd.message.chat?.type)) {
+    // Группа статусов станций: пишет другой бот (EnergoBot), поэтому проверяем до отсева ботов.
+    const tg0 = await env.DB.prepare("SELECT 1 FROM tg_groups WHERE chat_id=? AND active=1 AND mode='tech'").bind(upd.message.chat.id).first().catch(() => null);
+    if (tg0) return onTechMessage(env, upd.message);
+  }
   const from = upd.message?.from || upd.callback_query?.from;
   if (!from || from.is_bot) return;
   const chatType = upd.message?.chat?.type || upd.callback_query?.message?.chat?.type;
