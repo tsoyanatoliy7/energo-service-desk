@@ -43,6 +43,27 @@ test('Группа колл-центра: бот молча пишет жало�
   assert.match(sent.at(-1).text, /EnerGo 44[\s\S]*Станция не работает: 1[\s\S]*Перезагрузил/);
 });
 
+test('Учимся на ответах сотрудников EnerGo, ответы операторов Top Contact не считаем', async () => {
+  const { env, sent } = await setup();
+  await handleUpdate(env, join());
+  const op = { id: 70, first_name: 'Anna (top contact)' }, op2 = { id: 71, first_name: 'Мадина' };
+  const f = cm(FORM, op2);
+  await handleUpdate(env, f);
+  await handleUpdate(env, cm('Клиент перезвонил, ждёт', op, { reply_to_message: { message_id: f.message.message_id } }));
+  await handleUpdate(env, cm('Уточните коннектор', op2, { reply_to_message: { message_id: f.message.message_id } }));
+  let r = await env.DB.prepare('SELECT * FROM station_complaints').first();
+  assert.equal(r.answer, null, 'ответы операторов не идут в «как отвечали»');
+  await handleUpdate(env, cm('EnerGo 44 перезагрузили удалённо, можно заряжать', { id: 80, first_name: 'Timran' }));
+  r = await env.DB.prepare('SELECT * FROM station_complaints').first();
+  assert.match(r.answer, /перезагрузили/); assert.equal(r.answered_by, 'Timran');
+  const a = (await env.DB.prepare('SELECT who, staff, linked FROM complaint_answers ORDER BY id').all()).results;
+  assert.deepEqual(a.map(x => [x.staff, x.linked]), [[0, 'reply'], [0, 'reply'], [1, 'station']]);
+  const { answerStats } = await import('../src/learn.mjs');
+  const st = await answerStats(env, '2000-01-01');
+  assert.deepEqual(st.by.map(x => [x.who, x.n]), [['Timran', 1]]);
+  assert.equal(st.kinds[0].answered, 1);
+});
+
 test('Подключение по флагу: следующая группа входит в тихом режиме cc', async () => {
   const { env, sent } = await setup();
   await env.DB.prepare("INSERT INTO bot_settings(k,v,at) VALUES('next_join_mode','cc',?)").bind(new Date().toISOString()).run();

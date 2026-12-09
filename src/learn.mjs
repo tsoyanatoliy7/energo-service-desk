@@ -11,8 +11,14 @@ export const LEARN_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS station_fixes (id INTEGER PRIMARY KEY AUTOINCREMENT, ticket_id INTEGER UNIQUE, station_no INTEGER NOT NULL,
     problem TEXT NOT NULL, diagnosis TEXT, fix TEXT, closed_at TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS bot_settings (k TEXT PRIMARY KEY, v TEXT, at TEXT NOT NULL)`,
+  // Анатолий 09.12: учиться на ответах сотрудников EnerGo (Алибек, Тимран и др.); заявки пишут операторы Top Contact.
+  `CREATE TABLE IF NOT EXISTS cc_operators (tg_id INTEGER PRIMARY KEY, n INTEGER NOT NULL DEFAULT 0, at TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS complaint_answers (id INTEGER PRIMARY KEY AUTOINCREMENT, complaint_id INTEGER NOT NULL, chat_id INTEGER NOT NULL,
+    msg_id INTEGER NOT NULL, tg_id INTEGER, who TEXT, text TEXT NOT NULL, staff INTEGER NOT NULL, linked TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(chat_id, msg_id))`,
+  `CREATE INDEX IF NOT EXISTS complaint_answers_c ON complaint_answers(complaint_id)`,
 ];
 const H = 3600e3;
+const ST = '(?:EnerGo|Energo|Энерго|ЭнерГо|ЭЗС)\\s*[-№#]?\\s*(\\d{1,3})';
 const esc = x => String(x ?? '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
 
 /** Убрать персональные данные клиента: телефоны, карты, номера авто, ФИО/имя из полей формы, ID пользователей. */
@@ -44,32 +50,64 @@ export function complaintKind(t) {
 export function parseComplaint(text) {
   const s = String(text || '');
   if (!/Тип обращения|Вид обращени|Суть обращения|Заявка\s*:|Номер локации/i.test(s)) return null;
-  const ST = '(?:EnerGo|Energo|Энерго|ЭнерГо|ЭЗС)\\s*[-№#]?\\s*(\\d{1,3})';
   const st = s.match(new RegExp('(?:Номер локации|Станция|Адрес локации)\\s*:?\\s*\\*?\\s*«?' + ST, 'i')) || s.match(new RegExp(ST, 'i'));
   const body = s.match(/(?:Суть обращения|Детали|Описание)\s*:?\s*\*?\s*([\s\S]{3,600})/i)?.[1] || s;
   return { station_no: st ? +st[1] : null, kind: complaintKind(s), summary: mask(body).slice(0, 300) };
 }
 
-/** Сообщение группы колл-центра. Ничего не отвечает. Жалоба → запись; ответ команды на жалобу → «как решили». */
+/** Оператор Top Contact? Тот, кто присылает заявки, или подписан «top contact». */
+export async function isOperator(env, from) {
+  const name = [from?.first_name, from?.last_name, from?.username].filter(Boolean).join(' ');
+  if (/top\s*-?contact|топ\s*-?контакт/i.test(name)) return true;
+  if (!from?.id) return false;
+  const r = await env.DB.prepare('SELECT n FROM cc_operators WHERE tg_id=?').bind(from.id).first();
+  return !!r;
+}
+
+/** Сообщение группы колл-центра. Ничего не отвечает.
+ *  Заявка оператора → запись. Ответ сотрудника EnerGo (reply на заявку или сообщение с номером станции) → пара «заявка → ответ» для обучения.
+ *  Ответы операторов сохраняются отдельно с staff=0 и в «как отвечали» не идут. */
 export async function onCcMessage(env, msg, now = Date.now()) {
   const text = msg.text || msg.caption || '';
   const c = parseComplaint(text);
   if (c) {
     await env.DB.prepare('INSERT OR IGNORE INTO station_complaints(chat_id,msg_id,station_no,kind,summary,created_at) VALUES(?,?,?,?,?,?)')
       .bind(msg.chat.id, msg.message_id, c.station_no, c.kind, c.summary, iso(now)).run();
+    if (msg.from?.id && !msg.from.is_bot) await env.DB.prepare('INSERT INTO cc_operators(tg_id,n,at) VALUES(?,1,?) ON CONFLICT(tg_id) DO UPDATE SET n=n+1, at=excluded.at').bind(msg.from.id, iso(now)).run();
     return true;
   }
+  if (text.trim().length < 3 || msg.from?.is_bot) return false;
+  let row = null, linked = 'reply';
   const rid = msg.reply_to_message?.message_id;
-  if (rid && text.trim().length >= 3) {
-    const row = await env.DB.prepare('SELECT id, answer FROM station_complaints WHERE chat_id=? AND msg_id=?').bind(msg.chat.id, rid).first();
-    if (row) {
-      const who = [msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(' ').slice(0, 40);
-      const ans = ((row.answer ? row.answer + ' | ' : '') + mask(text)).slice(-800);
-      await env.DB.prepare('UPDATE station_complaints SET answer=?, answered_by=COALESCE(answered_by, ?) WHERE id=?').bind(ans, who, row.id).run();
-      return true;
+  if (rid) row = await env.DB.prepare('SELECT id, answer, answered_by FROM station_complaints WHERE chat_id=? AND msg_id=?').bind(msg.chat.id, rid).first();
+  if (!row && !rid) {
+    // Ответ без reply: «EnerGo 22 перезагрузили» → последняя заявка по этой станции за 24 ч
+    const st = text.match(new RegExp(ST, 'i'));
+    if (st) {
+      row = await env.DB.prepare('SELECT id, answer, answered_by FROM station_complaints WHERE chat_id=? AND station_no=? AND created_at>=? ORDER BY created_at DESC LIMIT 1')
+        .bind(msg.chat.id, +st[1], iso(now - 24 * H)).first();
+      linked = 'station';
     }
   }
-  return false;
+  if (!row) return false;
+  const staff = !(await isOperator(env, msg.from));
+  const who = [msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(' ').slice(0, 40);
+  const t = mask(text).slice(0, 800);
+  await env.DB.prepare('INSERT OR IGNORE INTO complaint_answers(complaint_id,chat_id,msg_id,tg_id,who,text,staff,linked,created_at) VALUES(?,?,?,?,?,?,?,?,?)')
+    .bind(row.id, msg.chat.id, msg.message_id, msg.from?.id || null, who, t, staff ? 1 : 0, linked, iso(now)).run();
+  if (staff) {
+    const ans = ((row.answer ? row.answer + ' | ' : '') + t).slice(-800);
+    await env.DB.prepare('UPDATE station_complaints SET answer=?, answered_by=COALESCE(answered_by, ?) WHERE id=?').bind(ans, who, row.id).run();
+  }
+  return true;
+}
+
+/** Чему бот научился: ответы сотрудников EnerGo по типам заявок за период. */
+export async function answerStats(env, sinceIso) {
+  const by = (await env.DB.prepare(`SELECT a.who, COUNT(*) n FROM complaint_answers a WHERE a.staff=1 AND a.created_at>=? GROUP BY a.who ORDER BY n DESC`).bind(sinceIso).all()).results || [];
+  const kinds = (await env.DB.prepare(`SELECT c.kind, COUNT(DISTINCT c.id) n, COUNT(DISTINCT a.complaint_id) answered FROM station_complaints c
+    LEFT JOIN complaint_answers a ON a.complaint_id=c.id AND a.staff=1 WHERE c.created_at>=? GROUP BY c.kind ORDER BY n DESC`).bind(sinceIso).all()).results || [];
+  return { by, kinds };
 }
 
 /** Задачу по станции приняли → «проблема → диагноз → что сделали» в базу (самообучение). */
