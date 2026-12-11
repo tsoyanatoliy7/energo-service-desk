@@ -92,3 +92,13 @@ test('Самообучение: принятая задача по станци�
   await handleUpdate(env, msg(ADMIN, 'станция 22'));
   assert.match(sent.at(-1).text, /Чем чинили[\s\S]*предохранитель/);
 });
+
+test('База знаний: в D1 после ensureSchema, поиск в боте по «/kb» и «?»', async () => {
+  const { env, sent } = await setup();
+  const n = (await env.DB.prepare('SELECT COUNT(*) c FROM kb_articles').first()).c;
+  assert.ok(n >= 10);
+  await handleUpdate(env, msg(ADMIN, '/kb возврат денег'));
+  assert.match(sent.at(-1).text, /Возврат денег[\s\S]*заявлени/);
+  await handleUpdate(env, msg(ADMIN, '? баланс не пополнился'));
+  assert.match(sent.at(-1).text, /statement/);
+});

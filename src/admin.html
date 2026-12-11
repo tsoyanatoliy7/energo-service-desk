@@ -92,7 +92,7 @@ dialog::backdrop{background:#0008}
 @media(max-width:600px){th,td{padding:7px 6px;font-size:13px}.phone{height:520px}}
 </style></head><body>
 <header class="pad"><div class="logo"><i>⚡</i>energo <span>Service Desk</span></div>
-<nav id="nav"><button data-p="tasks" class="on">Задачи</button><button data-p="stations">Станции</button><button data-p="people">Люди</button><button data-p="reports">Отчёты</button></nav></header>
+<nav id="nav"><button data-p="tasks" class="on">Задачи</button><button data-p="stations">Станции</button><button data-p="people">Люди</button><button data-p="reports">Отчёты</button><button data-p="kb">База знаний</button></nav></header>
 <main class="pad" id="main"><p class="note">Загрузка…</p></main>
 <dialog id="dlg"></dialog>
 <script>
@@ -158,7 +158,8 @@ function reports(){const deps=[...new Set(S.tasks.map(t=>t.assignee_department))
  M.innerHTML=`<div class="top"><div><h1>Просрочено ${o.length} из ${S.tasks.filter(t=>t.status!=='closed').length} открытых</h1><p class="sub">Красным — просроченные. Отчёт в Telegram приходит руководителям в 18:00, недельный — в понедельник в 09:10.</p></div></div>
  <div class="grid2"><div class="panel"><h2>Открытые по отделам</h2>${deps.map(x=>`<div class="bar"><span>${esc(x.d)}</span><div><i style="width:${x.o/mx*100}%;background:var(--red)"></i><i style="width:${(x.op-x.o)/mx*100}%;background:var(--green)"></i></div><b class="num">${x.op}</b></div>`).join('')||'<p class="note">Открытых задач нет</p>'}</div>
  <div class="panel"><h2>Просрочено сейчас</h2>${o.map(t=>`<p style="margin:6px 0">${no(t.id)} · ${esc(t.title)} <span class="note">· ${esc(t.assignee_name)}, ${esc(left(t))}</span></p>`).join('')||'<p class="note">Просрочек нет</p>'}</div></div>`}
-const P={tasks,stations,people,reports};
+let KBD=null;async function kb(){if(!KBD)KBD=(await api('kb')).articles;const draw=q=>{const w=(q||'').toLowerCase().split(/\s+/).filter(x=>x.length>2).map(x=>x.slice(0,5));const a=w.length?KBD.filter(x=>w.some(t=>(x.title+' '+x.body).toLowerCase().includes(t))):KBD;document.getElementById('kbl').innerHTML=a.map(x=>`<details class="card" style="margin:8px 0;padding:10px"><summary><b>${esc(x.title)}</b> <span class="note">${esc(x.section)}${x.owner?' · '+esc(x.owner):''}</span></summary><div style="white-space:pre-wrap;margin-top:8px">${esc(x.body)}</div></details>`).join('')||'<p class="note">Ничего не найдено</p>'};M.innerHTML=`<input id="kbq" placeholder="Поиск: заряд не идёт, возврат, баланс…" style="width:100%;padding:10px;font-size:15px"><p class="note">Статей: ${KBD.length}. В боте: «/kb возврат» или «? заряд не идёт».</p><div id="kbl"></div>`;document.getElementById('kbq').oninput=e=>draw(e.target.value);draw('')}
+const P={tasks,stations,people,reports,kb};
 function render(){if(!S)return;document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.p===page));P[page]()}
 document.querySelectorAll('#nav button').forEach(b=>b.onclick=()=>{page=b.dataset.p;render()});
 load();setInterval(()=>{if(!D.open&&page==='tasks')load()},60000);

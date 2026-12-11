@@ -9,7 +9,7 @@ import { runJobs } from './jobs.mjs';
 import { startLogin, pollLogin, logout, siteLogin } from './tglogin.mjs';
 import ADMIN_HTML from './admin.html';
 
-export const VERSION = 'v10.6';
+export const VERSION = 'v10.7';
 export { PayBridge } from './bridge-entry.mjs'; // бот оплат → Service Desk (Service Binding, 11.12)
 
 export async function webhookSecret(env) {
@@ -18,7 +18,7 @@ export async function webhookSecret(env) {
 }
 
 export const ALLOWED = ['message', 'callback_query', 'my_chat_member'];
-const COMMANDS = [{ command: 'tasks', description: 'Мои задачи' }, { command: 'help', description: 'Как пользоваться' }, { command: 'cancel', description: 'Сбросить черновик' }, { command: 'id', description: 'Мой Telegram ID' }];
+const COMMANDS = [{ command: 'tasks', description: 'Мои задачи' }, { command: 'kb', description: 'База знаний: /kb возврат' }, { command: 'help', description: 'Как пользоваться' }, { command: 'cancel', description: 'Сбросить черновик' }, { command: 'id', description: 'Мой Telegram ID' }];
 export async function registerWebhook(env, origin) {
   const r = await tg(env, 'setWebhook', { url: `${origin}/tg`, secret_token: await webhookSecret(env), allowed_updates: ALLOWED, drop_pending_updates: false });
   await tg(env, 'setMyCommands', { commands: COMMANDS });

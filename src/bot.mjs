@@ -6,6 +6,7 @@ import { onGroupCallback } from './autotask.mjs';
 import { dirPerson, deskRole, isDeskAdmin, isStaff } from './teamdir.mjs';
 import { onClientMessage } from './client.mjs';
 import { onIntakeMessage } from './intake.mjs';
+import { kbText } from './kb.mjs';
 import { hideRe, mentions, hiddenForChat, scrubMessage } from './hidden.mjs';
 import { rosterMatch } from './team.mjs';
 import { confirmLogin } from './tglogin.mjs';
@@ -307,7 +308,7 @@ async function stationIds(env) {
 }
 
 export function helpText(u) {
-  return `EnerGo Service Desk ✅\nРоль: ${u.role}, отдел: ${esc(u.department)}\n\nПишите обычным текстом по-русски или по-узбекски. Перед записью я покажу черновик.\n\nПримеры:\n• «Санжар, проверь зарядку на EnerGo 17 до завтра 18:00, срочно»\n• «По EG-0042 заменили кабель, тестовая зарядка прошла»\n• «По EG-0042 ждём запчасть»\n• «Мои задачи» · «Сводка по просрочкам» · «А ты напоминал?»`;
+  return `EnerGo Service Desk ✅\nРоль: ${u.role}, отдел: ${esc(u.department)}\n\nПишите обычным текстом по-русски или по-узбекски. Перед записью я покажу черновик.\n\nПримеры:\n• «Санжар, проверь зарядку на EnerGo 17 до завтра 18:00, срочно»\n• «По EG-0042 заменили кабель, тестовая зарядка прошла»\n• «По EG-0042 ждём запчасть»\n• «Мои задачи» · «Сводка по просрочкам» · «А ты напоминал?»\n• «/kb возврат» или «? заряд не идёт» — база знаний`;
 }
 
 export async function reportText(env, u, weekly) {
@@ -478,6 +479,9 @@ export async function handleUpdate(env, upd) {
   // Карточка станции (база проблем): «EnerGo 44», «станция 44», «/st 44» — руководителям.
   const sq = text.match(/^(?:\/st(?:ation)?\s*|станци[яи]\s*№?\s*|energo\s*-?\s*|эз?с\s*)(\d{1,3})\s*\??$/i);
   if (sq && ['admin', 'director', 'manager'].includes(u.role)) return send(env, from.id, await stationReport(env, +sq[1], Date.now(), { ruleFor }));
+  // База знаний: «/kb возврат», «? заряд не идёт» — всем сотрудникам.
+  const kq = text.match(/^(?:\/kb(?:@\w+)?|\?)\s*(.+)$/i);
+  if (kq) return send(env, from.id, kbText(kq[1]));
   if (/^\/(start|help)/.test(text)) return send(env, from.id, helpText(u));
   if (/^\/id/.test(text)) return send(env, from.id, `Ваш Telegram ID: ${from.id}`);
   if (/^\/tasks/.test(text)) return handleText(env, u, from.id, 'мои задачи');

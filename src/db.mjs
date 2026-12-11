@@ -31,6 +31,9 @@ export async function ensureSchema(env) {
   for (const sql of LEARN_SCHEMA) await env.DB.prepare(sql).run();
   const { INTAKE_SCHEMA } = await import('./intake.mjs');
   for (const sql of INTAKE_SCHEMA) await env.DB.prepare(sql).run();
+  const { KB_SCHEMA, syncKb } = await import('./kb.mjs');
+  for (const sql of KB_SCHEMA) await env.DB.prepare(sql).run();
+  await syncKb(env).catch(e => console.error('kb', e?.stack || e));
   const { TECH_SCHEMA, TECH_MIGRATIONS } = await import('./tech.mjs');
   for (const sql of TECH_SCHEMA) await env.DB.prepare(sql).run();
   for (const sql of TECH_MIGRATIONS) await env.DB.prepare(sql).run().catch(() => {});

@@ -53,6 +53,11 @@ async function adminApi(req, env, path, auth, hide) {
     }
     return json({ now: iso(), tasks, people, stations });
   }
+  if (m === 'GET' && path === '/desk/api/kb') {
+    const { KB, KB_VER, searchKb } = await import('./kb.mjs').then(async k => ({ ...k, ...(await import('./kb-data.mjs')) }));
+    const q = new URL(req.url).searchParams.get('q');
+    return json({ ver: KB_VER, articles: q ? searchKb(q, 10) : KB });
+  }
   if (m === 'GET' && path === '/desk/api/station-status') {
     const { techSummary } = await import('./tech.mjs');
     return json(await techSummary(env, Math.min(+new URL(req.url).searchParams.get('days') || 7, 90)));
