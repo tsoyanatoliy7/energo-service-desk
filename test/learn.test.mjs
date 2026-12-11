@@ -33,6 +33,7 @@ test('Группа колл-центра: бот молча пишет жало�
   assert.equal((await env.DB.prepare('SELECT mode FROM tg_groups WHERE chat_id=?').bind(CC.id).first()).mode, 'cc');
   const f = cm(FORM, { id: 50, is_bot: true, first_name: 'Applications' });
   await handleUpdate(env, f);
+  await env.DB.prepare("INSERT INTO users(tg_id,full_name,role,department,created_at) VALUES(60,'Алибек','manager','Продукт/IT',?)").bind(new Date().toISOString()).run();
   await handleUpdate(env, cm('Перезагрузил, пусть попробует', { id: 60, first_name: 'Alibek' }, { reply_to_message: { message_id: f.message.message_id } }));
   await handleUpdate(env, cm('просто болтовня', { id: 61, first_name: 'Оператор' }));
   assert.equal(sent.length, before, 'в группу ничего не пишем');
@@ -53,11 +54,13 @@ test('Учимся на ответах сотрудников EnerGo, ответ
   await handleUpdate(env, cm('Уточните коннектор', op2, { reply_to_message: { message_id: f.message.message_id } }));
   let r = await env.DB.prepare('SELECT * FROM station_complaints').first();
   assert.equal(r.answer, null, 'ответы операторов не идут в «как отвечали»');
+  await env.DB.prepare("INSERT INTO users(tg_id,full_name,role,department,created_at) VALUES(80,'Тимран','employee','Развитие',?)").bind(new Date().toISOString()).run();
+  await handleUpdate(env, cm('Клиент перезвонил', { id: 90, first_name: 'ТК' }, { reply_to_message: { message_id: f.message.message_id } }));
   await handleUpdate(env, cm('EnerGo 44 перезагрузили удалённо, можно заряжать', { id: 80, first_name: 'Timran' }));
   r = await env.DB.prepare('SELECT * FROM station_complaints').first();
   assert.match(r.answer, /перезагрузили/); assert.equal(r.answered_by, 'Timran');
   const a = (await env.DB.prepare('SELECT who, staff, linked FROM complaint_answers ORDER BY id').all()).results;
-  assert.deepEqual(a.map(x => [x.staff, x.linked]), [[0, 'reply'], [0, 'reply'], [1, 'station']]);
+  assert.deepEqual(a.map(x => [x.staff, x.linked]), [[0, 'reply'], [0, 'reply'], [0, 'reply'], [1, 'station']]);
   const { answerStats } = await import('../src/learn.mjs');
   const st = await answerStats(env, '2000-01-01');
   assert.deepEqual(st.by.map(x => [x.who, x.n]), [['Timran', 1]]);

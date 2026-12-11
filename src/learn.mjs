@@ -55,6 +55,14 @@ export function parseComplaint(text) {
   return { station_no: st ? +st[1] : null, kind: complaintKind(s), summary: mask(body).slice(0, 300) };
 }
 
+export async function isEmployee(env, id) {
+  if (!id) return false;
+  const u = await env.DB.prepare("SELECT 1 FROM users WHERE tg_id=? AND role!='pending'").bind(id).first().catch(() => null);
+  if (u) return true;
+  const { dirPerson } = await import('./teamdir.mjs');
+  return !!(await dirPerson(env, id));
+}
+
 /** Оператор Top Contact? Тот, кто присылает заявки, или подписан «top contact». */
 export async function isOperator(env, from) {
   const name = [from?.first_name, from?.last_name, from?.username].filter(Boolean).join(' ');
@@ -90,7 +98,8 @@ export async function onCcMessage(env, msg, now = Date.now()) {
     }
   }
   if (!row) return false;
-  const staff = !(await isOperator(env, msg.from));
+  // 11.12: заявки шлёт бот-форма, поэтому «не оператор» ≠ сотрудник. Сотрудник = подтверждён в боте или есть в справочнике сайта.
+  const staff = !(await isOperator(env, msg.from)) && await isEmployee(env, msg.from?.id);
   const who = [msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(' ').slice(0, 40);
   const t = mask(text).slice(0, 800);
   await env.DB.prepare('INSERT OR IGNORE INTO complaint_answers(complaint_id,chat_id,msg_id,tg_id,who,text,staff,linked,created_at) VALUES(?,?,?,?,?,?,?,?,?)')
