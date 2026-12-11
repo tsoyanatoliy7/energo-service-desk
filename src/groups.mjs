@@ -58,7 +58,10 @@ export async function onMyChatMember(env, mcm, { send, tg }) {
     return;
   }
   // Тихие группы (Анатолий 09.12): Energo-Tech — статусы станций; колл-центр — жалобы по станциям. Бот туда не пишет.
-  const silent = isTechTitle(chat.title) ? 'tech' : (await takeJoinMode(env)) || (isCcTitle(chat.title) ? 'cc' : null);
+  // 11.12: бот попал в клиентскую группу и написал приветствие. Теперь ЛЮБАЯ новая группа подключается молча (cc);
+  // рабочий режим (задачи из переписки, новости) включается вручную флагом next_join_mode=work или правкой tg_groups.
+  const jm = await takeJoinMode(env);
+  const silent = isTechTitle(chat.title) ? 'tech' : jm === 'work' ? null : (jm || 'cc');
   if (silent === 'tech' || silent === 'cc') {
     await env.DB.prepare(`INSERT INTO tg_groups(chat_id,title,department,active,auto,mode,added_by,created_at) VALUES(?,?,?,1,0,?,?,?)
       ON CONFLICT(chat_id) DO UPDATE SET title=excluded.title, active=1, auto=0, mode=excluded.mode`).bind(chat.id, String(chat.title || '').slice(0, 120), 'Продукт/IT', silent, mcm.from.id, iso()).run();
