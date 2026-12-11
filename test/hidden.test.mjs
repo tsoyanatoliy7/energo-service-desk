@@ -56,3 +56,14 @@ test('Бот: Чингиз (Telegram привязан в EnerGoDoc) не пол�
   await handleUpdate(env, msg({ id: CH, name: 'Чингиз' }, 'мои задачи'));
   assert.ok(sent.filter(s => s.chat_id === CH).every(s => !/alibek|алибек/i.test(JSON.stringify(s))));
 });
+
+test('скрытые из справочника сайта (team:dir hide) действуют и в Service Desk', async () => {
+  const { hiddenForViewer, resetHiddenCache } = await import('../src/hidden.mjs');
+  const { resetDirCache } = await import('../src/teamdir.mjs');
+  resetHiddenCache(); resetDirCache();
+  const dir = { at: 'x', people: [{ email: 'boss@x', tg: 1, desk_admin: true }, { email: 'a@x', tg: 77, hide: ['Рушана'] }] };
+  const env = { SITE_DATA: { get: async (k, t) => k === 'team:dir' ? dir : null } };
+  assert.deepEqual(await hiddenForViewer(env, { tgId: 77 }), ['Рушана']);
+  assert.deepEqual(await hiddenForViewer(env, { email: 'A@x' }), ['Рушана']);
+  resetHiddenCache(); resetDirCache();
+});

@@ -1,4 +1,5 @@
 // Копия src/hidden.mjs сайта energoexpress.uz (07.12.2026). Меняете там — поменяйте и здесь.
+// С 11.12 списки скрытых приходят и из справочника сайта (team:dir, поле hide), HIDE_DEFAULT — запасной.
 // «Скрытые люди» (решение Анатолия 07.12.2026): человек на сайте не должен видеть упоминаний некоторых коллег.
 //   Кого скрыть: KV USERS user:<email> поле `hide` (список имён) плюс список по умолчанию ниже.
 //   Как: «Задачи» и EnerGoDoc убирают задачи и карточки, где скрытый человек упомянут; и страховка на весь сайт —
@@ -79,6 +80,10 @@ export async function hiddenViewersTg(env) {
     const v = env.SITE_DATA ? await env.SITE_DATA.get('docs:tgof:' + email, 'json').catch(() => null) : null;
     if (v?.id) out[String(v.id)] = HIDE_DEFAULT[email];
   }
+  // Списки скрытых из справочника сайта (team:dir, поле hide; 11.12): правка на сайте («Команда и доступ») сразу действует и здесь.
+  const { readDir } = await import('./teamdir.mjs');
+  const dir = await readDir(env).catch(() => null);
+  for (const p of (dir && dir.people) || []) if (p.tg && Array.isArray(p.hide) && p.hide.length) out[String(p.tg)] = [...new Set([...(out[String(p.tg)] || []), ...p.hide])];
   tgCache = out; tgAt = Date.now();
   return out;
 }
@@ -87,7 +92,10 @@ export const resetHiddenCache = () => { tgCache = null; tgAt = 0; };
 /** Скрытые имена для зрителя: по почте (вход через сайт) и/или по Telegram ID. */
 export async function hiddenForViewer(env, { email, tgId } = {}) {
   const byTg = tgId ? (await hiddenViewersTg(env))[String(tgId)] || [] : [];
-  return [...new Set([...hiddenFor(email), ...byTg])];
+  const { readDir } = await import('./teamdir.mjs');
+  const dir = email ? await readDir(env).catch(() => null) : null;
+  const byDir = ((dir && dir.people) || []).find(p => String(p.email || '').toLowerCase() === String(email).trim().toLowerCase())?.hide || [];
+  return [...new Set([...hiddenFor(email), ...byTg, ...byDir])];
 }
 
 // Группы: скрываем, если в группе состоит кто-то из скрывающих (проверка getChatMember, кэш 10 минут).
