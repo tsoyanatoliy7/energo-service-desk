@@ -1,0 +1,92 @@
+// Сбор материалов от сотрудника для базы знаний (Анатолий 12.12.2026: «пусть сервисный бот запросит у Алибека все ТЗ,
+// данные и базу знаний CRM колл-центра»). Поручение bot_jobs kind 'ask' шлёт человеку запрос в личку и открывает приём:
+// пока приём открыт (until), всё, что человек присылает боту в личку (текст, файлы, фото, голос), сохраняется,
+// а не превращается в задачу. «всё» / «готово» закрывает приём.
+//   D1 collect_asks  — открытые запросы; collect_items — что прислали (текст и сведения о файле).
+//   KV сайта SITE_DATA kbin:<topic>:<id> — сам файл (до 20 МБ: больше Telegram боту не отдаёт), чтобы Claude разобрал его в kb/.
+// Персональные данные клиентов в базу знаний не переносятся (kb/README.md), это проверяется при разборе.
+import { iso } from './db.mjs';
+import { readDir } from './teamdir.mjs';
+
+export const COLLECT_SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS collect_asks (tg_id INTEGER PRIMARY KEY, topic TEXT NOT NULL, until TEXT NOT NULL, asked_at TEXT NOT NULL, closed_at TEXT)`,
+  `CREATE TABLE IF NOT EXISTS collect_items (id INTEGER PRIMARY KEY AUTOINCREMENT, tg_id INTEGER NOT NULL, topic TEXT NOT NULL, msg_id INTEGER, kind TEXT NOT NULL,
+    text TEXT, file_id TEXT, file_name TEXT, mime TEXT, size INTEGER, stored TEXT, group_id TEXT, created_at TEXT NOT NULL)`];
+const MAX_FILE = 20 * 1024 * 1024;
+const DONE_RE = /^(вс[её]|готово|это вс[её]|больше нет|hammasi|tayyor)[.!)\s]*$/i;
+const esc = s => String(s ?? '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
+const topicOf = t => String(t || 'kb').replace(/[^\w-]/g, '').slice(0, 30) || 'kb';
+
+async function schema(env) { for (const s of COLLECT_SCHEMA) await env.DB.prepare(s).run(); }
+
+/** Telegram ID по почте из справочника сайта (team:dir), если в поручении нет tg_id. */
+export async function tgByEmail(env, email) {
+  const d = await readDir(env), e = String(email || '').trim().toLowerCase();
+  const p = d && e ? d.people.find(x => String(x.email || '').toLowerCase() === e) : null;
+  return p?.tg ? Number(p.tg) : null;
+}
+
+/** Поручение 'ask': {tg_id | email, topic, text, days}. Текст — обычный, без HTML. */
+export async function ask(env, p, { send }) {
+  await schema(env);
+  const tgId = Number(p.tg_id) || await tgByEmail(env, p.email);
+  if (!tgId) return { ok: false, error: 'нет Telegram ID: человек не привязал Telegram на сайте' };
+  const text = String(p.text || '').trim();
+  if (!text) return { ok: false, error: 'пустой текст' };
+  const r = await send(env, tgId, esc(text), null, { kind: 'collect_ask' });
+  if (!r?.ok) return { ok: false, tg_id: tgId, error: String(r?.description || 'telegram').slice(0, 200) };
+  const until = new Date(Date.now() + (Number(p.days) || 14) * 864e5).toISOString();
+  await env.DB.prepare('INSERT INTO collect_asks(tg_id,topic,until,asked_at,closed_at) VALUES(?,?,?,?,NULL) ON CONFLICT(tg_id) DO UPDATE SET topic=excluded.topic, until=excluded.until, asked_at=excluded.asked_at, closed_at=NULL')
+    .bind(tgId, topicOf(p.topic), until, iso()).run();
+  return { ok: true, tg_id: tgId, message_id: r?.result?.message_id || null, until };
+}
+
+export async function activeAsk(env, tgId) {
+  const a = await env.DB.prepare('SELECT * FROM collect_asks WHERE tg_id=? AND closed_at IS NULL').bind(tgId).first().catch(() => null);
+  return a && new Date(a.until).getTime() > Date.now() ? a : null;
+}
+
+function fileOf(m) {
+  if (m.document) return { kind: 'document', ...m.document };
+  if (m.photo?.length) return { kind: 'photo', ...m.photo[m.photo.length - 1], file_name: `photo-${m.message_id}.jpg`, mime_type: 'image/jpeg' };
+  for (const k of ['video', 'voice', 'audio', 'video_note']) if (m[k]) return { kind: k, ...m[k] };
+  return null;
+}
+
+async function storeFile(env, f, key, tgCall) {
+  if (!env.SITE_DATA || (f.file_size || 0) > MAX_FILE) return null;
+  const g = await tgCall(env, 'getFile', { file_id: f.file_id }).catch(() => null);
+  if (!g?.ok || !g.result?.file_path) return null;
+  const res = env.TG_FILE_FAKE ? await env.TG_FILE_FAKE(g.result.file_path) : await fetch(`https://api.telegram.org/file/bot${env.BOT_TOKEN}/${g.result.file_path}`);
+  if (!res?.ok) return null;
+  await env.SITE_DATA.put(key, await res.arrayBuffer(), { metadata: { name: String(f.file_name || '').slice(0, 120), mime: f.mime_type || '' } });
+  return key;
+}
+
+/** Сообщение в личку, пока приём открыт. true — обработано здесь. */
+export async function onCollect(env, m, a, { send, tg }) {
+  const text = String(m.text || m.caption || '').trim();
+  if (!fileOf(m) && DONE_RE.test(text)) {
+    await env.DB.prepare('UPDATE collect_asks SET closed_at=? WHERE tg_id=?').bind(iso(), a.tg_id).run();
+    const n = await env.DB.prepare('SELECT COUNT(*) n FROM collect_items WHERE tg_id=? AND topic=?').bind(a.tg_id, a.topic).first();
+    await send(env, m.chat.id, `🙏 Спасибо! Получил ${n?.n || 0} сообщ. и файлов. Разберём и добавим в базу знаний. Если вспомните что-то ещё, напишите Анатолию.`);
+    return true;
+  }
+  const f = fileOf(m);
+  const ins = await env.DB.prepare('INSERT INTO collect_items(tg_id,topic,msg_id,kind,text,file_id,file_name,mime,size,group_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+    .bind(a.tg_id, a.topic, m.message_id || null, f ? f.kind : 'text', text || null, f?.file_id || null, f?.file_name || null, f?.mime_type || null, f?.file_size || null, m.media_group_id || null, iso()).run();
+  const id = ins.meta.last_row_id;
+  let note = '';
+  if (f) {
+    const key = await storeFile(env, f, `kbin:${a.topic}:${id}`, tg).catch(() => null);
+    if (key) await env.DB.prepare('UPDATE collect_items SET stored=? WHERE id=?').bind(key, id).run();
+    else note = (f.file_size || 0) > MAX_FILE ? '\n⚠️ Файл больше 20 МБ, бот его скачать не может. Положите его, пожалуйста, на Google Диск и пришлите ссылку.' : '';
+  }
+  // Альбом приходит пачкой сообщений — отвечаем один раз.
+  if (m.media_group_id) {
+    const prev = await env.DB.prepare('SELECT COUNT(*) n FROM collect_items WHERE group_id=? AND id<?').bind(m.media_group_id, id).first();
+    if (prev?.n && !note) return true;
+  }
+  await send(env, m.chat.id, `📥 Сохранил${f?.file_name ? ` «${esc(f.file_name)}»` : ''}. Можно присылать ещё. Когда всё, напишите «всё».${note}`);
+  return true;
+}

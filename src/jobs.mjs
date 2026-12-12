@@ -2,8 +2,10 @@
 // к воркеру (в т.ч. /health) или в cron. Писать в bot_jobs может только тот, у кого есть доступ к базе в Cloudflare.
 //   kind 'remind': {chat_id, tg_id, name, author_id, intro, tasks:[{title, description, due_at, priority, note}]}
 //     → человек заводится в боте, по каждому пункту создаётся задача, в группу уходит напоминание с отметкой и кнопками.
+//   kind 'ask': {tg_id | email, topic, text, days} → запрос в личку и приём ответов в базу знаний (collect.mjs).
 import { ensureSchema, iso, ticketNo, createTicket, getTicket } from './db.mjs';
 import { ensureMember } from './autotask.mjs';
+import { ask } from './collect.mjs';
 
 export const JOBS_SCHEMA = `CREATE TABLE IF NOT EXISTS bot_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL, done_at TEXT, result TEXT)`;
 const esc = s => String(s ?? '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
@@ -17,7 +19,7 @@ export async function runJobs(env, { send, fmt }) {
     const lock = await env.DB.prepare('UPDATE bot_jobs SET done_at=? WHERE id=? AND done_at IS NULL').bind(iso(), j.id).run();
     if (!lock.meta.changes) continue;
     let result;
-    try { result = j.kind === 'remind' ? await remind(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'cleanup' ? await cleanup(env, JSON.parse(j.payload)) : j.kind === 'task' ? await task(env, JSON.parse(j.payload), { send, fmt }) : { error: 'unknown kind' }; }
+    try { result = j.kind === 'remind' ? await remind(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'cleanup' ? await cleanup(env, JSON.parse(j.payload)) : j.kind === 'task' ? await task(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'ask' ? await ask(env, JSON.parse(j.payload), { send }) : { error: 'unknown kind' }; }
     catch (e) { result = { error: String(e?.message || e).slice(0, 200) }; }
     await env.DB.prepare('UPDATE bot_jobs SET result=? WHERE id=?').bind(JSON.stringify(result).slice(0, 2000), j.id).run();
   }

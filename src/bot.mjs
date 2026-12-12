@@ -10,6 +10,7 @@ import { kbText } from './kb.mjs';
 import { hideRe, mentions, hiddenForChat, scrubMessage } from './hidden.mjs';
 import { rosterMatch } from './team.mjs';
 import { confirmLogin } from './tglogin.mjs';
+import { activeAsk, onCollect } from './collect.mjs';
 import { canSet, SETTER_DENY, DUE_CHOICES, dueChoice, routeFor, canAssign, viaHead } from './rules.mjs';
 import { submitWork, onReviewCallback, REASON_RE, saveLateReason, passTo } from './review.mjs';
 // Логика Telegram-бота: доступ, черновики с одноразовым токеном, действия по задачам, вопросы.
@@ -436,6 +437,11 @@ export async function handleUpdate(env, upd) {
   }
   const from = upd.message?.from || upd.callback_query?.from;
   if (!from || from.is_bot) return;
+  // Открытый запрос материалов (collect.mjs): ответы в личке сохраняются для базы знаний, задачи из них не заводятся.
+  if (upd.message?.chat?.type === 'private' && !/^\//.test(upd.message.text || '')) {
+    const a = await activeAsk(env, from.id);
+    if (a) return onCollect(env, upd.message, a, { send, tg });
+  }
   const chatType = upd.message?.chat?.type || upd.callback_query?.message?.chat?.type;
   // Белый список: бот работает только с сотрудниками из справочника сайта. Клиентам в группах — тишина, в личке — поддержка.
   if (!(await isStaff(env, from.id))) {
