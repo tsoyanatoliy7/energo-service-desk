@@ -26,11 +26,25 @@ export async function tgByEmail(env, email) {
   return p?.tg ? Number(p.tg) : null;
 }
 
-/** Поручение 'ask': {tg_id | email, topic, text, days}. Текст — обычный, без HTML. */
+/** Запасной путь: человек уже писал боту (users) или в группах с ботом (group_msgs). Только однозначное совпадение. */
+export async function tgByName(env, names) {
+  const ns = (names || []).map(n => String(n).toLowerCase()).filter(Boolean);
+  if (!ns.length) return null;
+  const ids = new Set();
+  const us = (await env.DB.prepare('SELECT tg_id, full_name, username, aliases FROM users').all().catch(() => ({}))).results || [];
+  for (const u of us) { const h = [u.full_name, u.username, u.aliases].join(' ').toLowerCase(); if (ns.some(n => h.includes(n))) ids.add(Number(u.tg_id)); }
+  if (!ids.size) {
+    const gm = (await env.DB.prepare('SELECT DISTINCT from_id, from_name FROM group_msgs WHERE from_id IS NOT NULL').all().catch(() => ({}))).results || [];
+    for (const g of gm) if (ns.some(n => String(g.from_name || '').toLowerCase().includes(n))) ids.add(Number(g.from_id));
+  }
+  return ids.size === 1 ? [...ids][0] : null;
+}
+
+/** Поручение 'ask': {tg_id | email | names[], topic, text, days}. Текст — обычный, без HTML. */
 export async function ask(env, p, { send }) {
   await schema(env);
-  const tgId = Number(p.tg_id) || await tgByEmail(env, p.email);
-  if (!tgId) return { ok: false, error: 'нет Telegram ID: человек не привязал Telegram на сайте' };
+  const tgId = Number(p.tg_id) || await tgByEmail(env, p.email) || await tgByName(env, p.names);
+  if (!tgId) return { ok: false, error: 'нет Telegram ID: человек не привязал Telegram на сайте и не найден в боте по имени' };
   const text = String(p.text || '').trim();
   if (!text) return { ok: false, error: 'пустой текст' };
   const r = await send(env, tgId, esc(text), null, { kind: 'collect_ask' });

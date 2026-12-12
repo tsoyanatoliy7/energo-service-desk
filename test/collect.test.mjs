@@ -49,3 +49,23 @@ test('Поручение ask без Telegram: понятная ошибка', as
   await runJobs(env, { send, fmt });
   assert.match((await env.DB.prepare('SELECT result FROM bot_jobs').first()).result, /нет Telegram ID/);
 });
+
+test('Разовое поручение из кода ставится один раз и только в боевом боте', async () => {
+  resetSchemaFlag(); resetDirCache();
+  const { env, sent } = makeEnv(); env.PAY_CHAT_ID = '-1';
+  env.SITE_DATA = kv({ 'team:dir': JSON.stringify({ people: [{ email: 'b@x', tg: 1, desk_admin: true }, { email: 'a.kussainov@energocharge.uz', tg: 60 }] }) });
+  await runJobs(env, { send, fmt }); await runJobs(env, { send, fmt });
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM bot_jobs WHERE kind='ask'").first()).n, 1);
+  assert.equal(sent.filter(s => s.chat_id === 60).length, 1);
+  assert.match(sent.find(s => s.chat_id === 60).text, /OCPI/);
+});
+
+test('Без Telegram на сайте: находит по имени в боте, двусмысленность — ошибка', async () => {
+  const { tgByName } = await import('../src/collect.mjs');
+  resetSchemaFlag();
+  const { env } = makeEnv(); await ensureSchema(env);
+  await env.DB.prepare("INSERT INTO users(tg_id,full_name,role,department,created_at) VALUES(70,'Alibek K','employee','IT','x'),(71,'Виктор','admin','Р','x')").run();
+  assert.equal(await tgByName(env, ['алибек', 'alibek']), 70);
+  await env.DB.prepare("INSERT INTO users(tg_id,full_name,role,department,created_at) VALUES(72,'Алибек Другой','employee','IT','x')").run();
+  assert.equal(await tgByName(env, ['алибек', 'alibek']), null);
+});

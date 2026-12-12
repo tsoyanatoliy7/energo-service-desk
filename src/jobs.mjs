@@ -10,9 +10,24 @@ import { ask } from './collect.mjs';
 export const JOBS_SCHEMA = `CREATE TABLE IF NOT EXISTS bot_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL, done_at TEXT, result TEXT)`;
 const esc = s => String(s ?? '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
 
+
+// Разовые поручения, заложенные в код (у ключа выкладки нет записи в D1): ставятся в bot_jobs один раз, метка в settings.
+export const SEED_JOBS = [
+  // 12.12.2026, Анатолий одобрил текст и отправку (тред «Собрать базу знаний CRM колл-центра»).
+  { tag: 'ask-alibek-crm-kc-1212', kind: 'ask', payload: { email: 'a.kussainov@energocharge.uz', names: ['алибек', 'alibek', 'kussainov', 'кусаинов'], topic: 'crm-kc', days: 14, text: "Алибек, привет! 👋 Пишу по поручению Анатолия. Мы наполняем базу знаний Service Desk (@EnerGosdbot), по ней бот и колл-центр отвечают клиентам. Вы делали CRM для колл-центра, поэтому просим поделиться всем, что для неё использовали:\n1. ТЗ на CRM (все версии и дополнения).\n2. Базу знаний и скрипты операторов: типовые вопросы и ответы, сценарии разговоров, шаблоны сообщений.\n3. Справочники: категории и статусы обращений, приоритеты и сроки реакции, кому что передавать, коды ошибок станций и что по ним делать.\n4. Данные: поля карточки обращения, интеграции (приложение, support-бот, платёжки, Яндекс), выгрузку обращений без телефонов и имён клиентов.\n5. Инструкции для операторов и всё остальное, что пригодилось (схемы, презентации, видео).\n6. Как CRM получает живые данные и команды по станциям через OCPI: какой сервис, какие запросы уже есть (перезагрузка, старт/стоп, разблокировка коннектора), какие доступы у операторов.\n\nФайлы и ответы присылайте прямо сюда, в этот чат: бот всё сохранит. Файлы больше 20 МБ положите на Google Диск и пришлите ссылку. Если что-то передавать нельзя, просто отметьте. Когда всё отправите, напишите «всё». Получится до среды, 16.12?" } },
+];
+async function seedJobs(env) {
+  if (!env.PAY_CHAT_ID) return; // только боевой бот (переменная есть лишь в production)
+  for (const j of SEED_JOBS) {
+    const ins = await env.DB.prepare('INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)').bind('seed:' + j.tag, iso()).run();
+    if (ins.meta.changes) await env.DB.prepare('INSERT INTO bot_jobs(kind,payload,created_at) VALUES(?,?,?)').bind(j.kind, JSON.stringify(j.payload), iso()).run();
+  }
+}
+
 export async function runJobs(env, { send, fmt }) {
   await ensureSchema(env);
   await env.DB.prepare(JOBS_SCHEMA).run();
+  await seedJobs(env);
   const jobs = (await env.DB.prepare('SELECT * FROM bot_jobs WHERE done_at IS NULL ORDER BY id LIMIT 3').all()).results || [];
   for (const j of jobs) {
     // Сначала помечаем, чтобы параллельный запрос не выполнил второй раз.
@@ -22,6 +37,8 @@ export async function runJobs(env, { send, fmt }) {
     try { result = j.kind === 'remind' ? await remind(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'cleanup' ? await cleanup(env, JSON.parse(j.payload)) : j.kind === 'task' ? await task(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'ask' ? await ask(env, JSON.parse(j.payload), { send }) : { error: 'unknown kind' }; }
     catch (e) { result = { error: String(e?.message || e).slice(0, 200) }; }
     await env.DB.prepare('UPDATE bot_jobs SET result=? WHERE id=?').bind(JSON.stringify(result).slice(0, 2000), j.id).run();
+    // Итог запроса материалов виден и без доступа к D1: KV сайта desk:jobres:<id> (30 дней).
+    if (j.kind === 'ask' && env.SITE_DATA) await env.SITE_DATA.put('desk:jobres:' + j.id, JSON.stringify({ at: iso(), ...result }), { expirationTtl: 30 * 86400 }).catch(() => {});
   }
   return jobs.length;
 }
