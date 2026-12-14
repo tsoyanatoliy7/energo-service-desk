@@ -20,6 +20,10 @@ export const SEED_JOBS = [
   { tag: 'ask-sukhrob-ai-compare-1412', kind: 'ask', payload: { candidates: [53569783, 727685858, 76241838], expect: ['сухроб', 'suhrob', 'sukhrob', 'сухраб', 'suxrob'], topic: 'test-sukhrob', days: 7,
     doc: { file: 'Sravnenie_komanda_vs_est.pdf', name: 'Сравнение AI-концепции команды и того, что есть.pdf', caption: 'Сравнение: что хочет команда vs что у нас уже есть' },
     text: "Сухроб, привет! 👋 Пишу по поручению Анатолия, это ваша тестовая задача.\n\nНиже файл: сравнение AI-концепции команды EnerGo (AI-03) с тем, что у нас уже есть. По каждой строке там стоит вердикт: «уже есть», «частично», «новое», «не нужно».\n\nЗадача:\n1. Проверьте по каждому пункту, что из этого у нас действительно уже есть, а чего нет.\n2. Отметьте, где вы не согласны с вердиктом, и почему.\n3. Дайте своё заключение: что стоит делать и в каком порядке.\n\nОтвет присылайте прямо сюда, в этот чат: текстом, голосовым или файлом, бот всё сохранит. Когда закончите, напишите «всё»." } },
+  // 14.12.2026, Анатолий: «почему в разделе задачи нет задачи у Сухроба» — та же тестовая задача задачей Service Desk.
+  { tag: 'ticket-sukhrob-ai-compare-1412', kind: 'ticket', payload: { tg_id: 53569783, name: 'Сухроб', username: 'suhrobgulamjanov', author_id: 465302552, priority: 'P2', due_at: '2026-12-21T13:00:00.000Z', collect: true,
+    title: 'Тестовая задача: проверить сравнение AI-концепции команды с тем, что есть, и дать заключение',
+    description: 'Файл «Сравнение: что хочет команда vs что у нас уже есть» отправлен ботом в личку 14.12. Проверить по каждому пункту, что уже есть и чего нет; отметить несогласие с вердиктом; дать заключение, что делать и в каком порядке. Ответ — боту в личку, в конце «всё».' } },
 ];
 async function seedJobs(env) {
   if (!env.PAY_CHAT_ID) return; // только боевой бот (переменная есть лишь в production)
@@ -39,13 +43,23 @@ export async function runJobs(env, { send, fmt }) {
     const lock = await env.DB.prepare('UPDATE bot_jobs SET done_at=? WHERE id=? AND done_at IS NULL').bind(iso(), j.id).run();
     if (!lock.meta.changes) continue;
     let result;
-    try { result = j.kind === 'remind' ? await remind(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'cleanup' ? await cleanup(env, JSON.parse(j.payload)) : j.kind === 'task' ? await task(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'ask' ? await ask(env, JSON.parse(j.payload), { send }) : { error: 'unknown kind' }; }
+    try { result = j.kind === 'remind' ? await remind(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'cleanup' ? await cleanup(env, JSON.parse(j.payload)) : j.kind === 'task' ? await task(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'ask' ? await ask(env, JSON.parse(j.payload), { send }) : j.kind === 'ticket' ? await ticketFor(env, JSON.parse(j.payload)) : { error: 'unknown kind' }; }
     catch (e) { result = { error: String(e?.message || e).slice(0, 200) }; }
     await env.DB.prepare('UPDATE bot_jobs SET result=? WHERE id=?').bind(JSON.stringify(result).slice(0, 2000), j.id).run();
     // Итог запроса материалов виден и без доступа к D1: KV сайта desk:jobres:<id> (30 дней).
-    if (j.kind === 'ask' && env.SITE_DATA) await env.SITE_DATA.put('desk:jobres:' + j.id, JSON.stringify({ at: iso(), ...result }), { expirationTtl: 30 * 86400 }).catch(() => {});
+    if ((j.kind === 'ask' || j.kind === 'ticket') && env.SITE_DATA) await env.SITE_DATA.put('desk:jobres:' + j.id, JSON.stringify({ at: iso(), ...result }), { expirationTtl: 30 * 86400 }).catch(() => {});
   }
   return jobs.length;
+}
+
+// kind 'ticket': {tg_id, name, username, title, description, due_at, priority, author_id, collect:true} — задача в базе Service Desk
+// (видна на сайте в «Задачах») без сообщений: само поручение человек уже получил (напр. запросом 'ask').
+// collect:true — задача привязана к приёму ответов: первый ответ → «В работе», «всё» → «На проверке» (collect.mjs).
+async function ticketFor(env, p) {
+  const who = await ensureMember(env, { id: Number(p.tg_id), first_name: p.name, username: p.username });
+  const id = await createTicket(env, { title: p.title, description: p.description || 'Уточнит исполнитель', priority: p.priority || 'P2', due_at: p.due_at, author_id: p.author_id, assignee_id: who.tg_id, source_text: p.source || null });
+  if (p.collect) await env.DB.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').bind('collect_ticket:' + who.tg_id, String(id)).run();
+  return { ok: true, ticket: id, assignee: who.full_name };
 }
 
 // kind 'task': {chat_id, msg_id, author_id, assignee_id, title, source_text, priority} — задача из сообщения группы,

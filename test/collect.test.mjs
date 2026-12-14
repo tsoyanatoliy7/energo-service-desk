@@ -55,7 +55,7 @@ test('Разовое поручение из кода ставится один 
   const { env, sent } = makeEnv(); env.PAY_CHAT_ID = '-1';
   env.SITE_DATA = kv({ 'team:dir': JSON.stringify({ people: [{ email: 'b@x', tg: 1, desk_admin: true }, { email: 'a.kussainov@energocharge.uz', tg: 60 }] }) });
   await runJobs(env, { send, fmt }); await runJobs(env, { send, fmt });
-  assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM bot_jobs WHERE kind='ask'").first()).n, SEED_JOBS.length);
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM bot_jobs WHERE kind='ask'").first()).n, SEED_JOBS.filter(j => j.kind === 'ask').length);
   assert.equal(sent.filter(s => s.chat_id === 60).length, 1);
   assert.match(sent.find(s => s.chat_id === 60).text, /OCPI/);
 });
@@ -100,4 +100,23 @@ test('Поручение ask с кандидатами: никто не подо
   await runJobs(env, { send, fmt });
   const r = JSON.parse((await env.DB.prepare('SELECT result FROM bot_jobs').first()).result);
   assert.equal(r.ok, false); assert.deepEqual(r.seen, ['71:Клиент']); assert.equal(sent.length, n);
+});
+
+test('Поручение ticket: задача без сообщений; ответ → в работе, «всё» → на проверке', async () => {
+  resetSchemaFlag(); resetDirCache();
+  const { env, sent } = makeEnv();
+  env.SITE_DATA = kv({ 'team:dir': JSON.stringify({ people: [{ email: 'boss@x', tg: 1, desk_admin: true }] }) });
+  await ensureSchema(env); await env.DB.prepare(JOBS_SCHEMA).run();
+  await env.DB.prepare('INSERT INTO bot_jobs(kind,payload,created_at) VALUES(?,?,?)').bind('ask', JSON.stringify({ tg_id: 70, topic: 't', text: 'Задача' }), new Date().toISOString()).run();
+  await env.DB.prepare('INSERT INTO bot_jobs(kind,payload,created_at) VALUES(?,?,?)').bind('ticket', JSON.stringify({ tg_id: 70, name: 'Сухроб', title: 'Тест', author_id: 1, due_at: '2026-12-21T13:00:00.000Z', collect: true }), new Date().toISOString()).run();
+  await runJobs(env, { send, fmt });
+  const n = sent.length;
+  const t = await env.DB.prepare('SELECT * FROM tickets').first();
+  assert.equal(t.assignee_id, 70); assert.equal(t.status, 'new');
+  await handleUpdate(env, msg({ id: 70, name: 'Сухроб' }, 'Пункт 1 есть, пункт 2 нет'));
+  assert.equal((await env.DB.prepare('SELECT status FROM tickets').first()).status, 'in_progress');
+  await handleUpdate(env, { update_id: 9101, message: { message_id: 9101, from: { id: 70, first_name: 'Сухроб' }, chat: { id: 70, type: 'private' }, text: 'всё' } });
+  assert.equal((await env.DB.prepare('SELECT status FROM tickets').first()).status, 'review');
+  assert.equal((await env.DB.prepare('SELECT COUNT(*) n FROM tickets').first()).n, 1, 'из ответов задачи не заводятся');
+  assert.ok(sent.length >= n);
 });

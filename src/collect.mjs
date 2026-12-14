@@ -126,11 +126,20 @@ async function storeFile(env, f, key, tgCall) {
   return key;
 }
 
+/** Задача Service Desk, привязанная к приёму (jobs.mjs kind 'ticket' collect:true): ответ → «В работе», «всё» → «На проверке». */
+async function linkedTicket(env, tgId, to) {
+  const k = await env.DB.prepare('SELECT value FROM settings WHERE key=?').bind('collect_ticket:' + tgId).first().catch(() => null);
+  if (!k?.value) return;
+  const from = to === 'review' ? ['new', 'in_progress'] : ['new'];
+  await env.DB.prepare(`UPDATE tickets SET status=?, updated_at=? WHERE id=? AND status IN (${from.map(() => '?').join(',')})`).bind(to, iso(), Number(k.value), ...from).run().catch(() => {});
+}
+
 /** Сообщение в личку, пока приём открыт. true — обработано здесь. */
 export async function onCollect(env, m, a, { send, tg }) {
   const text = String(m.text || m.caption || '').trim();
   if (!fileOf(m) && DONE_RE.test(text)) {
     await env.DB.prepare('UPDATE collect_asks SET closed_at=? WHERE tg_id=?').bind(iso(), a.tg_id).run();
+    await linkedTicket(env, a.tg_id, 'review');
     const n = await env.DB.prepare('SELECT COUNT(*) n FROM collect_items WHERE tg_id=? AND topic=?').bind(a.tg_id, a.topic).first();
     await send(env, m.chat.id, `🙏 Спасибо! Получил ${n?.n || 0} сообщ. и файлов. Разберём и добавим в базу знаний. Если вспомните что-то ещё, напишите Анатолию.`);
     return true;
@@ -139,6 +148,7 @@ export async function onCollect(env, m, a, { send, tg }) {
   const ins = await env.DB.prepare('INSERT INTO collect_items(tg_id,topic,msg_id,kind,text,file_id,file_name,mime,size,group_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
     .bind(a.tg_id, a.topic, m.message_id || null, f ? f.kind : 'text', text || null, f?.file_id || null, f?.file_name || null, f?.mime_type || null, f?.file_size || null, m.media_group_id || null, iso()).run();
   const id = ins.meta.last_row_id;
+  await linkedTicket(env, a.tg_id, 'in_progress');
   let note = '';
   // Текст тоже в KV сайта: Claude читает материалы без доступа к D1.
   if (!f && text && env.SITE_DATA) {
