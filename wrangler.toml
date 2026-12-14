@@ -5,7 +5,7 @@ compatibility_date = "2026-11-24"
 workers_dev = true
 keep_vars = true
 
-rules = [{ type = "Text", globs = ["**/*.html"], fallthrough = true }]
+rules = [{ type = "Text", globs = ["**/*.html"], fallthrough = true }, { type = "Data", globs = ["**/*.pdf"], fallthrough = true }]
 
 [vars]
 AI_MODEL = "@cf/meta/llama-3.1-8b-instruct-fp8"

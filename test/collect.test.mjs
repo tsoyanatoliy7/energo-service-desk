@@ -69,3 +69,35 @@ test('Без Telegram на сайте: находит по имени в бот�
   await env.DB.prepare("INSERT INTO users(tg_id,full_name,role,department,created_at) VALUES(72,'Алибек Другой','employee','IT','x')").run();
   assert.equal(await tgByName(env, ['алибек', 'alibek']), null);
 });
+
+test('Поручение ask с файлом: текст, затем документ из KV сайта; имя из Telegram в итоге', async () => {
+  resetSchemaFlag(); resetDirCache();
+  const { env, sent } = makeEnv();
+  env.SITE_DATA = kv({ 'team:dir': JSON.stringify({ people: [{ email: 'boss@x', tg: 1, desk_admin: true }] }), });
+  env.FILES_FAKE = { 'x.pdf': new TextEncoder().encode('PDF').buffer };
+  const base = env.TG_FAKE, calls = [];
+  env.TG_FAKE = async (method, body) => { calls.push([method, body]); return method === 'getChat' ? { ok: true, result: { first_name: body.chat_id === 70 ? 'Сухроб' : 'Клиент' } } : method === 'sendDocument' ? { ok: true, result: { message_id: 77 } } : base(method, body); };
+  await ensureSchema(env); await env.DB.prepare(JOBS_SCHEMA).run();
+  await env.DB.prepare('INSERT INTO bot_jobs(kind,payload,created_at) VALUES(?,?,?)').bind('ask', JSON.stringify({ candidates: [71, 70], expect: ['сухроб', 'suhrob'], topic: 'test-sukhrob', text: 'Тестовая задача', days: 7, doc: { file: 'x.pdf', name: 'Сравнение.pdf', caption: 'Файл' } }), new Date().toISOString()).run();
+  await runJobs(env, { send, fmt });
+  const r = JSON.parse((await env.DB.prepare('SELECT result FROM bot_jobs').first()).result);
+  assert.equal(r.ok, true); assert.equal(r.tg_id, 70); assert.equal(r.name, 'Сухроб'); assert.equal(r.doc.ok, true); assert.equal(r.doc.message_id, 77);
+  const order = calls.map(c => c[0]).filter(m => m !== 'getChatMember');
+  assert.ok(order.indexOf('sendMessage') < order.indexOf('sendDocument'), 'сначала текст, потом файл');
+  assert.equal(calls.find(c => c[0] === 'sendDocument')[1].name, 'Сравнение.pdf');
+  assert.ok(await env.DB.prepare('SELECT 1 FROM collect_asks WHERE tg_id=70 AND closed_at IS NULL').first(), 'приём ответов открыт');
+});
+
+test('Поручение ask с кандидатами: никто не подошёл по имени — ничего не отправлено', async () => {
+  resetSchemaFlag(); resetDirCache();
+  const { env, sent } = makeEnv();
+  env.SITE_DATA = kv({ 'team:dir': JSON.stringify({ people: [{ email: 'boss@x', tg: 1, desk_admin: true }] }) });
+  const base = env.TG_FAKE;
+  env.TG_FAKE = async (method, body) => method === 'getChat' ? { ok: true, result: { first_name: 'Клиент' } } : base(method, body);
+  await ensureSchema(env); await env.DB.prepare(JOBS_SCHEMA).run();
+  await env.DB.prepare('INSERT INTO bot_jobs(kind,payload,created_at) VALUES(?,?,?)').bind('ask', JSON.stringify({ candidates: [71], expect: ['сухроб'], topic: 't', text: 'x' }), new Date().toISOString()).run();
+  const n = sent.length;
+  await runJobs(env, { send, fmt });
+  const r = JSON.parse((await env.DB.prepare('SELECT result FROM bot_jobs').first()).result);
+  assert.equal(r.ok, false); assert.deepEqual(r.seen, ['71:Клиент']); assert.equal(sent.length, n);
+});

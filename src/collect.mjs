@@ -8,6 +8,30 @@
 import { iso } from './db.mjs';
 import { readDir } from './teamdir.mjs';
 
+async function tgDefault(env, method, body) {
+  if (env.TG_FAKE) return env.TG_FAKE(method, body);
+  const r = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  return r.json();
+}
+
+/** Файл, вложенный в воркер (files/*.pdf, правило Data в wrangler.toml). В тестах — env.FILES_FAKE. */
+async function bundledFile(env, name) {
+  if (env.FILES_FAKE) return env.FILES_FAKE[name] || null;
+  const { FILES } = await import('./files.mjs');
+  return FILES[name] || null;
+}
+
+/** Документ в личку (multipart sendDocument). */
+export async function sendFile(env, chatId, buf, name, caption) {
+  if (env.TG_FAKE) return env.TG_FAKE('sendDocument', { chat_id: chatId, name, size: buf.byteLength, caption });
+  const fd = new FormData();
+  fd.append('chat_id', String(chatId));
+  fd.append('document', new Blob([buf], { type: name.endsWith('.pdf') ? 'application/pdf' : 'application/octet-stream' }), name);
+  if (caption) fd.append('caption', caption);
+  const r = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendDocument`, { method: 'POST', body: fd });
+  return r.json();
+}
+
 export const COLLECT_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS collect_asks (tg_id INTEGER PRIMARY KEY, topic TEXT NOT NULL, until TEXT NOT NULL, asked_at TEXT NOT NULL, closed_at TEXT)`,
   `CREATE TABLE IF NOT EXISTS collect_items (id INTEGER PRIMARY KEY AUTOINCREMENT, tg_id INTEGER NOT NULL, topic TEXT NOT NULL, msg_id INTEGER, kind TEXT NOT NULL,
@@ -41,18 +65,43 @@ export async function tgByName(env, names) {
 }
 
 /** Поручение 'ask': {tg_id | email | names[], topic, text, days}. Текст — обычный, без HTML. */
-export async function ask(env, p, { send }) {
+export async function ask(env, p0, { send, tg: tgCall = tgDefault }) {
+  let p = p0;
   await schema(env);
+  // p.candidates + p.expect: несколько Telegram ID (напр. последние нажавшие /start), берём того, чьё имя в Telegram подходит.
+  if (p.candidates?.length && p.expect?.length) {
+    const seen = [];
+    for (const id of p.candidates) {
+      const c = await tgCall(env, 'getChat', { chat_id: id }).catch(() => null);
+      const nm = c?.ok ? [c.result.first_name, c.result.last_name, c.result.username].filter(Boolean).join(' ') : '';
+      seen.push(`${id}:${nm || '?'}`);
+      if (nm && p.expect.some(e => nm.toLowerCase().includes(String(e).toLowerCase()))) { p = { ...p, tg_id: id, check_name: true }; break; }
+    }
+    if (!p.tg_id) return { ok: false, error: 'никто из кандидатов не подошёл по имени', seen };
+  }
   const tgId = Number(p.tg_id) || await tgByEmail(env, p.email) || await tgByName(env, p.names);
   if (!tgId) return { ok: false, error: 'нет Telegram ID: человек не привязал Telegram на сайте и не найден в боте по имени' };
   const text = String(p.text || '').trim();
   if (!text) return { ok: false, error: 'пустой текст' };
+  // Кто это (имя из Telegram) — для отчёта Анатолию, что запрос ушёл нужному человеку.
+  const who = p.check_name ? await tgCall(env, 'getChat', { chat_id: tgId }).catch(() => null) : null;
+  const name = who?.ok ? [who.result.first_name, who.result.last_name].filter(Boolean).join(' ') + (who.result.username ? ' @' + who.result.username : '') : undefined;
   const r = await send(env, tgId, esc(text), null, { kind: 'collect_ask' });
-  if (!r?.ok) return { ok: false, tg_id: tgId, error: String(r?.description || 'telegram').slice(0, 200) };
+  if (!r?.ok) return { ok: false, tg_id: tgId, name, error: String(r?.description || 'telegram').slice(0, 200) };
+  // Файл к запросу (p.doc = {kv, name, caption}): лежит в KV сайта, уходит документом сразу после текста.
+  let doc;
+  if (p.doc?.kv || p.doc?.file) {
+    const buf = p.doc.file ? await bundledFile(env, p.doc.file) : env.SITE_DATA ? await env.SITE_DATA.get(p.doc.kv, 'arrayBuffer') : null;
+    if (!buf) doc = { ok: false, error: 'нет файла: ' + (p.doc.file || p.doc.kv) };
+    else {
+      const d = await sendFile(env, tgId, buf, p.doc.name || 'file.pdf', p.doc.caption || '');
+      doc = { ok: !!d?.ok, message_id: d?.result?.message_id || null, error: d?.ok ? undefined : String(d?.description || 'telegram').slice(0, 200) };
+    }
+  }
   const until = new Date(Date.now() + (Number(p.days) || 14) * 864e5).toISOString();
   await env.DB.prepare('INSERT INTO collect_asks(tg_id,topic,until,asked_at,closed_at) VALUES(?,?,?,?,NULL) ON CONFLICT(tg_id) DO UPDATE SET topic=excluded.topic, until=excluded.until, asked_at=excluded.asked_at, closed_at=NULL')
     .bind(tgId, topicOf(p.topic), until, iso()).run();
-  return { ok: true, tg_id: tgId, message_id: r?.result?.message_id || null, until };
+  return { ok: true, tg_id: tgId, name, message_id: r?.result?.message_id || null, doc, until };
 }
 
 export async function activeAsk(env, tgId) {
