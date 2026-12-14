@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { makeEnv, msg } from './fake.mjs';
 import { ensureSchema, resetSchemaFlag } from '../src/db.mjs';
 import { handleUpdate, send, fmt } from '../src/bot.mjs';
-import { runJobs, JOBS_SCHEMA } from '../src/jobs.mjs';
+import { runJobs, JOBS_SCHEMA, SEED_JOBS } from '../src/jobs.mjs';
 import { resetDirCache } from '../src/teamdir.mjs';
 
 function kv(init = {}) { const m = new Map(Object.entries(init)); return { m, async get(k, t) { const v = m.get(k); return v == null ? null : t === 'json' ? JSON.parse(v) : v; }, async put(k, v, o) { m.set(k, v); m.set(k + '#meta', JSON.stringify(o?.metadata || {})); } }; }
@@ -55,7 +55,7 @@ test('Разовое поручение из кода ставится один 
   const { env, sent } = makeEnv(); env.PAY_CHAT_ID = '-1';
   env.SITE_DATA = kv({ 'team:dir': JSON.stringify({ people: [{ email: 'b@x', tg: 1, desk_admin: true }, { email: 'a.kussainov@energocharge.uz', tg: 60 }] }) });
   await runJobs(env, { send, fmt }); await runJobs(env, { send, fmt });
-  assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM bot_jobs WHERE kind='ask'").first()).n, 1);
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM bot_jobs WHERE kind='ask'").first()).n, SEED_JOBS.length);
   assert.equal(sent.filter(s => s.chat_id === 60).length, 1);
   assert.match(sent.find(s => s.chat_id === 60).text, /OCPI/);
 });
