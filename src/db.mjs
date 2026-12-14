@@ -37,6 +37,8 @@ export async function ensureSchema(env) {
   const { TECH_SCHEMA, TECH_MIGRATIONS } = await import('./tech.mjs');
   for (const sql of TECH_SCHEMA) await env.DB.prepare(sql).run();
   for (const sql of TECH_MIGRATIONS) await env.DB.prepare(sql).run().catch(() => {});
+  const { TRELLO_SCHEMA } = await import('./trello.mjs');
+  for (const sql of TRELLO_SCHEMA) await env.DB.prepare(sql).run();
   const c = await env.DB.prepare('SELECT COUNT(*) AS n FROM stations').first();
   // Один batch вместо 109 отдельных запросов: на бесплатном тарифе лимит 50 подзапросов на вызов.
   if (!c || c.n < STATIONS.length) {
