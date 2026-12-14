@@ -91,6 +91,11 @@ export async function onCollect(env, m, a, { send, tg }) {
     .bind(a.tg_id, a.topic, m.message_id || null, f ? f.kind : 'text', text || null, f?.file_id || null, f?.file_name || null, f?.mime_type || null, f?.file_size || null, m.media_group_id || null, iso()).run();
   const id = ins.meta.last_row_id;
   let note = '';
+  // Текст тоже в KV сайта: Claude читает материалы без доступа к D1.
+  if (!f && text && env.SITE_DATA) {
+    await env.SITE_DATA.put(`kbin:${a.topic}:${id}`, text, { metadata: { name: `text-${id}.txt`, mime: 'text/plain' } }).catch(() => {});
+    await env.DB.prepare('UPDATE collect_items SET stored=? WHERE id=?').bind(`kbin:${a.topic}:${id}`, id).run();
+  }
   if (f) {
     const key = await storeFile(env, f, `kbin:${a.topic}:${id}`, tg).catch(() => null);
     if (key) await env.DB.prepare('UPDATE collect_items SET stored=? WHERE id=?').bind(key, id).run();
