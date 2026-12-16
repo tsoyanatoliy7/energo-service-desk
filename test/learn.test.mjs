@@ -102,3 +102,22 @@ test('База знаний: в D1 после ensureSchema, поиск в бот
   await handleUpdate(env, msg(ADMIN, '? баланс не пополнился'));
   assert.match(sent.at(-1).text, /statement/);
 });
+
+test('Автоответ Top Contact: 100% совпадение — reply в группе; другой коннектор — молчим', async () => {
+  const { env, sent } = await setup();
+  await handleUpdate(env, join());
+  const now = Date.now(), ago = h => new Date(now - h * 3600e3).toISOString();
+  await env.DB.prepare("INSERT INTO station_events(chat_id,msg_id,station_no,place,connector,status,error_code,vendor_code,ts,created_at) VALUES(1,1,59,'Ташкент',1,'Faulted','OtherError','AcPowerLoss',?,?),(1,2,6,'Бекабад',1,'Faulted','OtherError','Overcurrent Fault',?,?),(1,3,71,'Ташкент',2,'Faulted','ConnectorLockFailure',NULL,?,?)").bind(ago(1), ago(1), ago(1), ago(1), ago(0.5), ago(0.5)).run();
+  const F = (st, kind, conn) => `ФИ: Тест Тип обращения: Обращение Вид обращение: ${kind} Номер локации: EnerGo ${st} Номер коннектора: ${conn} Суть обращения: клиент жалуется`;
+  const a = cm(F(59, 'Станция не работает', 1), { id: 50, is_bot: true, first_name: 'Applications' });
+  await handleUpdate(env, a);
+  const r = sent.find(s => s.chat_id === CC.id);
+  assert.ok(r, 'ответили в группе'); assert.match(r.text, /EnerGo 59.*нет электропитания/); assert.equal(r.reply_parameters.message_id, a.message.message_id);
+  const before = sent.filter(s => s.chat_id === CC.id).length;
+  await handleUpdate(env, cm(F(6, 'Станция не работает', 3), { id: 50, is_bot: true, first_name: 'Applications' }));
+  assert.equal(sent.filter(s => s.chat_id === CC.id).length, before, 'другой коннектор — молчим');
+  await handleUpdate(env, cm(F(71, 'Не могу завершить заряд, коннектор не вытащить', 2), { id: 50, is_bot: true, first_name: 'Applications' }));
+  assert.match(sent.filter(s => s.chat_id === CC.id).at(-1).text, /замка коннектора[\s\S]*youtube/);
+  const m = (await env.DB.prepare('SELECT replied, reason FROM cc_matches ORDER BY id').all()).results;
+  assert.deepEqual(m.map(x => x.replied), [1, 0, 1]); assert.equal(m[1].reason, 'другой коннектор');
+});

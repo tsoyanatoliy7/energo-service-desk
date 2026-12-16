@@ -75,12 +75,16 @@ export async function isOperator(env, from) {
 /** Сообщение группы колл-центра. Ничего не отвечает.
  *  Заявка оператора → запись. Ответ сотрудника EnerGo (reply на заявку или сообщение с номером станции) → пара «заявка → ответ» для обучения.
  *  Ответы операторов сохраняются отдельно с staff=0 и в «как отвечали» не идут. */
-export async function onCcMessage(env, msg, now = Date.now()) {
+export async function onCcMessage(env, msg, now = Date.now(), deps = null) {
   const text = msg.text || msg.caption || '';
   const c = parseComplaint(text);
   if (c) {
-    await env.DB.prepare('INSERT OR IGNORE INTO station_complaints(chat_id,msg_id,station_no,kind,summary,created_at) VALUES(?,?,?,?,?,?)')
+    const ins = await env.DB.prepare('INSERT OR IGNORE INTO station_complaints(chat_id,msg_id,station_no,kind,summary,created_at) VALUES(?,?,?,?,?,?)')
       .bind(msg.chat.id, msg.message_id, c.station_no, c.kind, c.summary, iso(now)).run();
+    if (ins.meta?.changes && deps?.send) {
+      const { matchComplaint } = await import('./ccmatch.mjs');
+      await matchComplaint(env, msg, ins.meta.last_row_id, c, deps, now).catch(e => console.error('ccmatch', e?.stack || e));
+    }
     if (msg.from?.id && !msg.from.is_bot) await env.DB.prepare('INSERT INTO cc_operators(tg_id,n,at) VALUES(?,1,?) ON CONFLICT(tg_id) DO UPDATE SET n=n+1, at=excluded.at').bind(msg.from.id, iso(now)).run();
     return true;
   }

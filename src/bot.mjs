@@ -431,7 +431,7 @@ export async function handleUpdate(env, upd) {
   if (upd.message && ['group', 'supergroup'].includes(upd.message.chat?.type)) {
     // Группа статусов станций: пишет другой бот (EnergoBot), поэтому проверяем до отсева ботов.
     const tg0 = await env.DB.prepare("SELECT mode FROM tg_groups WHERE chat_id=? AND active=1 AND mode IN ('tech','cc','intake')").bind(upd.message.chat.id).first().catch(() => null);
-    if (tg0?.mode === 'cc') return onCcMessage(env, upd.message);
+    if (tg0?.mode === 'cc') return onCcMessage(env, upd.message, Date.now(), { send });
     if (tg0?.mode === 'intake') { if (upd.message.from?.is_bot) return; return onIntakeMessage(env, upd.message, { notifyAssignee }); }
     if (tg0) { const tx = upd.message.text || upd.message.caption || ''; if (await onOfflineMessage(env, tx)) return; return onTechMessage(env, upd.message, Date.now(), { notifyAssignee }); }
   }
