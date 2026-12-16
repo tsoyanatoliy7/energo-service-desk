@@ -130,7 +130,8 @@ export async function personal(env, now = Date.now()) {
 }
 
 export async function scheduled(event, env) {
-  if (event.cron === '0 4 * * *' || event.cron === '0 13 * * *') return reports(env, false);
+  if (event.cron === '0 13 * * *') return morningDigest(env, { send }, false, Date.now(), true); // вечерняя сводка Energo-Tech 18:00 (16.12)
+  if (event.cron === '0 4 * * *') return reports(env, false);
   if (event.cron === '10 4 * * MON' || event.cron === '10 4 * * 1') return reports(env, true);
   return hourly(env);
 }

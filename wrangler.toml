@@ -46,7 +46,7 @@ database_id = "23ca708d-fa24-4c32-bca4-fee525461626"
 binding = "AI"
 
 [env.production.triggers]
-crons = ["*/5 * * * *", "0 4 * * *", "10 4 * * MON"]
+crons = ["*/5 * * * *", "0 4 * * *", "0 13 * * *", "10 4 * * MON"]
 
 # KV сайта energoexpress.uz (воркер energo-express-analytics-staging-v10): только одноразовые пропуски desk:pass:*
 [[env.production.kv_namespaces]]

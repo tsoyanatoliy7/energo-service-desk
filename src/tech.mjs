@@ -97,6 +97,8 @@ export async function applyRules(env, ev, deps, now = Date.now()) {
   if (!ev.station_no || ev.status !== 'Faulted') return null;
   const r = ruleFor(ev);
   if (!r) return null;
+  // Анатолий 16.12: «только важное + 2 сводки» — задачи лишь по аварийной кнопке, счётчику, модулю, зарядной цепи; остальное в сводках 09:00 и 18:00.
+  if (env.TECH_RULES === 'important' && !['serious', 'emergency'].includes(r.kind)) return null;
   const since = k => iso(now - k * H);
   const same = `station_no=? AND (vendor_code IS ? OR vendor_code=?) AND (error_code IS ? OR error_code=?)`;
   const sb = [ev.station_no, ev.vendor_code, ev.vendor_code, ev.error_code, ev.error_code];
@@ -138,15 +140,15 @@ export async function applyRules(env, ev, deps, now = Date.now()) {
 }
 
 /** Правило 5: утренняя сводка (и по понедельникам хронический офлайн). */
-export async function morningDigest(env, { send }, weekly = false, now = Date.now()) {
+export async function morningDigest(env, { send }, weekly = false, now = Date.now(), evening = false) {
   const { alibek, ozod } = await people(env);
-  const from = iso(now - 24 * H);
+  const from = iso(now - (evening ? 9 : 24) * H);
   const rows = (await env.DB.prepare(`SELECT station_no, MAX(place) AS place, COALESCE(vendor_code, error_code) AS code, COUNT(*) AS n, MIN(ts) AS first, MAX(ts) AS last
     FROM station_events WHERE ts>=? AND station_no IS NOT NULL GROUP BY station_no, code`).bind(from).all()).results || [];
   const long = rows.filter(r => new Date(r.last) - new Date(r.first) >= 3 * H).sort((a, b) => (new Date(b.last) - new Date(b.first)) - (new Date(a.last) - new Date(a.first))).slice(0, 15);
   const lines = long.map(r => `• EnerGo ${r.station_no}${r.place ? ' (' + esc(r.place) + ')' : ''}: ${esc(r.code)}, ${Math.round((new Date(r.last) - new Date(r.first)) / H)} ч`);
   // Нет долгих ошибок — не пишем (без пустых сообщений).
-  if (lines.length) for (const u of [alibek, ozod].filter(Boolean)) await send(env, u.tg_id, `⚡ Energo-Tech за сутки: ошибки дольше 3 часов\n${lines.join('\n')}`, undefined, { kind: 'tech_digest' });
+  if (lines.length) for (const u of [alibek, ozod].filter(Boolean)) await send(env, u.tg_id, `⚡ Energo-Tech ${evening ? 'за день (с 09:00)' : 'за сутки'}: ошибки дольше 3 часов\n${lines.join('\n')}`, undefined, { kind: 'tech_digest' });
   if (weekly && ozod) {
     const days = [...Array(7)].map((_, i) => tashDay(now - (i + 1) * 864e5));
     const chronic = (await env.DB.prepare(`SELECT station_no, COUNT(*) AS d FROM station_offline WHERE day IN (${days.map(() => '?').join(',')}) AND n>20 GROUP BY station_no HAVING d>=5 ORDER BY station_no`).bind(...days).all()).results || [];

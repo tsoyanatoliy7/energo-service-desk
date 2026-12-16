@@ -117,3 +117,16 @@ test('Повтор ошибки по станции с открытой авто
   assert.equal((await env.DB.prepare('SELECT COUNT(*) c FROM tickets').first()).c, 1);
   assert.equal((await env.DB.prepare("SELECT COUNT(*) c FROM events WHERE event_type='station_status'").first()).c, 1);
 });
+test('Режим «только важное»: CCU и замок задач не ставят, аварийная кнопка ставит; вечерняя сводка', async () => {
+  const { env, sent } = await rulesEnv();
+  env.TECH_RULES = 'important';
+  const now = Date.now(), ago = h => new Date(now - h * H).toISOString();
+  await handleUpdate(env, st(J(22, 'Ургут', 2, 'OtherError', 'CCUcommunicationfailure', ago(4))));
+  await handleUpdate(env, st(J(22, 'Ургут', 2, 'OtherError', 'CCUcommunicationfailure', ago(0))));
+  for (let i = 0; i < 3; i++) await handleUpdate(env, st(J(71, 'Ташкент', 1, 'ConnectorLockFailure', '', ago(i))));
+  assert.equal((await env.DB.prepare('SELECT COUNT(*) c FROM tickets').first()).c, 0);
+  await handleUpdate(env, st(J(83, 'Алмалык', 1, 'OtherError', 'Emergency stop press,or emergency stop is broken', ago(0))));
+  assert.equal((await env.DB.prepare('SELECT COUNT(*) c FROM tickets').first()).c, 1);
+  await morningDigest(env, { send: async (e, to, text) => sent.push({ chat_id: to, text }) }, false, now, true);
+  assert.ok(sent.some(s => s.chat_id === 913551 && /за день \(с 09:00\)[\s\S]*EnerGo 22/.test(s.text)));
+});
