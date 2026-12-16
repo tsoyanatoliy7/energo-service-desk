@@ -54,10 +54,11 @@ test('Разовое поручение из кода ставится один 
   resetSchemaFlag(); resetDirCache();
   const { env, sent } = makeEnv(); env.PAY_CHAT_ID = '-1';
   env.SITE_DATA = kv({ 'team:dir': JSON.stringify({ people: [{ email: 'b@x', tg: 1, desk_admin: true }, { email: 'a.kussainov@energocharge.uz', tg: 60 }] }) });
-  await runJobs(env, { send, fmt }); await runJobs(env, { send, fmt });
+  for (let i = 0; i < 6; i++) await runJobs(env, { send, fmt });
   assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM bot_jobs WHERE kind='ask'").first()).n, SEED_JOBS.filter(j => j.kind === 'ask').length);
-  assert.equal(sent.filter(s => s.chat_id === 60).length, 1);
-  assert.match(sent.find(s => s.chat_id === 60).text, /OCPI/);
+  const toA = sent.filter(s => s.chat_id === 60 && s.method === 'sendMessage');
+  assert.equal(toA.length, 2, 'запрос 12.12 и напоминание 16.12, без повторов');
+  assert.match(toA[0].text, /OCPI/); assert.match(toA[1].text, /Напоминаю/);
 });
 
 test('Без Telegram на сайте: находит по имени в боте, двусмысленность — ошибка', async () => {
