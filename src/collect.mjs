@@ -104,6 +104,17 @@ export async function ask(env, p0, { send, tg: tgCall = tgDefault }) {
   return { ok: true, tg_id: tgId, name, message_id: r?.result?.message_id || null, doc, until };
 }
 
+// Рабочие сообщения (про станции и задачи) не забираем в сбор: 13.12 ответы Алибека на сводку Energo-Tech
+// («По EnerGo 6…», «По EnerGo 83 — кнопку отжали») ушли в сбор вместо обычной обработки.
+const WORK_RE = /\bEG[-\s]?\d|energo\s*-?\s*\d{1,3}\b|эз?с\s*№?\s*\d/i;
+const ASK_RE = /баз[аеуы] знаний|материал/i;
+/** Брать ли сообщение в сбор: файл, ответ на запрос бота или обычный текст без признаков рабочего вопроса. */
+export function forCollect(m) {
+  if (fileOf(m)) return !m.reply_to_message || ASK_RE.test(m.reply_to_message.text || '');
+  if (m.reply_to_message) return ASK_RE.test(m.reply_to_message.text || '');
+  return !WORK_RE.test(String(m.text || m.caption || ''));
+}
+
 export async function activeAsk(env, tgId) {
   const a = await env.DB.prepare('SELECT * FROM collect_asks WHERE tg_id=? AND closed_at IS NULL').bind(tgId).first().catch(() => null);
   return a && new Date(a.until).getTime() > Date.now() ? a : null;

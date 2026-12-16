@@ -121,3 +121,13 @@ test('Поручение ticket: задача без сообщений; отв�
   assert.equal((await env.DB.prepare('SELECT COUNT(*) n FROM tickets').first()).n, 1, 'из ответов задачи не заводятся');
   assert.ok(sent.length >= n);
 });
+
+test('Рабочие сообщения про станции и ответы на другие сообщения бота в сбор не попадают', async () => {
+  const { forCollect } = await import('../src/collect.mjs');
+  assert.equal(forCollect({ text: 'По EnerGo 83 - кнопку отжали' }), false);
+  assert.equal(forCollect({ text: 'По EG-0042 сделано' }), false);
+  assert.equal(forCollect({ text: 'Скрипт оператора: здравствуйте, чем помочь' }), true);
+  assert.equal(forCollect({ text: 'ок', reply_to_message: { text: '📊 Сводка Energo-Tech' } }), false);
+  assert.equal(forCollect({ text: 'вот ТЗ', reply_to_message: { text: 'Мы наполняем базу знаний Service Desk' } }), true);
+  assert.equal(forCollect({ document: { file_id: 'x' } }), true);
+});
