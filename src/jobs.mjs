@@ -50,7 +50,7 @@ export async function runJobs(env, { send, fmt }) {
     const lock = await env.DB.prepare('UPDATE bot_jobs SET done_at=? WHERE id=? AND done_at IS NULL').bind(iso(), j.id).run();
     if (!lock.meta.changes) continue;
     let result;
-    try { result = j.kind === 'remind' ? await remind(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'cleanup' ? await cleanup(env, JSON.parse(j.payload)) : j.kind === 'task' ? await task(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'ask' ? await ask(env, JSON.parse(j.payload), { send }) : j.kind === 'ticket' ? await ticketFor(env, JSON.parse(j.payload)) : { error: 'unknown kind' }; }
+    try { result = j.kind === 'remind' ? await remind(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'cleanup' ? await cleanup(env, JSON.parse(j.payload)) : j.kind === 'task' ? await task(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'ask' ? await ask(env, JSON.parse(j.payload), { send }) : j.kind === 'ticket' ? await ticketFor(env, JSON.parse(j.payload)) : j.kind === 'post' ? await post(env, JSON.parse(j.payload), { send }) : { error: 'unknown kind' }; }
     catch (e) { result = { error: String(e?.message || e).slice(0, 200) }; }
     await env.DB.prepare('UPDATE bot_jobs SET result=? WHERE id=?').bind(JSON.stringify(result).slice(0, 2000), j.id).run();
     // Итог запроса материалов виден и без доступа к D1: KV сайта desk:jobres:<id> (30 дней).
@@ -97,6 +97,14 @@ async function cleanup(env, p) {
   }
   if (id <= p.to) await env.DB.prepare('INSERT INTO bot_jobs(kind,payload,created_at) VALUES(?,?,?)').bind('cleanup', JSON.stringify({ ...p, from: id }), iso()).run();
   return { deleted, next: id <= p.to ? id : null };
+}
+
+/** Разовое объявление в рабочую группу (по просьбе Анатолия). В тихие группы (клиенты, колл-центр, Energo-Tech) — никогда. */
+async function post(env, p, { send }) {
+  const g = await env.DB.prepare('SELECT mode, active FROM tg_groups WHERE chat_id=?').bind(p.chat_id).first();
+  if (!g || !g.active || g.mode) return { error: 'группа не рабочая или тихая — не пишу' };
+  const r = await send(env, p.chat_id, p.text, undefined, { kind: 'announce' });
+  return { ok: r?.ok !== false, message_id: r?.result?.message_id || null };
 }
 
 async function remind(env, p, { send, fmt }) {

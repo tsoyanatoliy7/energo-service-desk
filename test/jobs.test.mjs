@@ -40,3 +40,17 @@ test('Поручение cleanup: удаляет только свои сооб�
   await runJobs(env, { send, fmt });
   assert.deepEqual(calls.filter(c => c[0] === 'deleteMessage').map(c => c[1]), [1, 5]);
 });
+
+test('Поручение post: только в рабочую группу, в тихую — отказ', async () => {
+  const { makeEnv } = await import('./fake.mjs');
+  const { ensureSchema, resetSchemaFlag } = await import('../src/db.mjs');
+  const { runJobs } = await import('../src/jobs.mjs');
+  resetSchemaFlag(); const { env, sent } = makeEnv(); await ensureSchema(env);
+  const now = new Date().toISOString();
+  await env.DB.prepare("INSERT INTO tg_groups(chat_id,title,department,active,mode,created_at) VALUES(-1,'Express','Руководство',1,NULL,?),(-2,'Клиенты','Общее',1,'cc',?)").bind(now, now).run();
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS bot_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL, done_at TEXT, result TEXT)`).run();
+  await env.DB.prepare("INSERT INTO bot_jobs(kind,payload,created_at) VALUES('post',?,?),('post',?,?)").bind(JSON.stringify({ chat_id: -1, text: 'Объявление' }), now, JSON.stringify({ chat_id: -2, text: 'Нельзя' }), now).run();
+  await runJobs(env, { send: (await import('../src/bot.mjs')).send, fmt: x => x });
+  assert.ok(sent.some(s => s.chat_id === -1 && s.text === 'Объявление'));
+  assert.ok(!sent.some(s => s.chat_id === -2));
+});
