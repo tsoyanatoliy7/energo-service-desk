@@ -122,8 +122,8 @@ async function remind(env, p, { send, fmt }) {
     const t = await getTicket(env, ids[i]), src = p.tasks[i];
     lines.push(`${i + 1}. <b>${ticketNo(t.id)}</b> · ${esc(t.title)}\n    Срок: ${fmt(t.due_at)}${src.note ? ` · ${esc(src.note)}` : ''}`);
   }
-  const text = `🔔 <a href="tg://user?id=${Number(p.tg_id)}">${esc(p.name)}</a>, ${esc(p.intro || 'напоминание по задачам')}\n\n${lines.join('\n')}\n\nНажмите «Взять» под задачей, когда начнёте, и «Сдать», когда закончите. Чтобы задачи приходили и в личку, один раз нажмите Start в @${esc(env.BOT_USERNAME || '')}.`;
-  const kb = { inline_keyboard: ids.map(id => [{ text: `▶️ Взять ${ticketNo(id)}`, callback_data: `t:${id}:take` }, { text: `✅ Сдать ${ticketNo(id)}`, callback_data: `t:${id}:review` }]) };
+  const text = `🔔 <a href="tg://user?id=${Number(p.tg_id)}">${esc(p.name)}</a>, ${esc(p.intro || 'напоминание по задачам')}\n\n${lines.join('\n')}\n\nНажмите «Принял» под задачей, когда начнёте, и «Сдать», когда закончите. Чтобы задачи приходили и в личку, один раз нажмите Start в @${esc(env.BOT_USERNAME || '')}.`;
+  const kb = { inline_keyboard: ids.map(id => [{ text: `▶️ Принял ${ticketNo(id)}`, callback_data: `t:${id}:take` }, { text: `✅ Сдать ${ticketNo(id)}`, callback_data: `t:${id}:review` }]) };
   const r = await send(env, p.chat_id, text, kb, { kind: 'remind_group' });
   return { ok: !!r?.ok, tickets: ids, message_id: r?.result?.message_id || null, error: r?.ok ? null : r?.description };
 }

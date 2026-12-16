@@ -39,6 +39,7 @@ export async function ensureSchema(env) {
   const { TECH_SCHEMA, TECH_MIGRATIONS } = await import('./tech.mjs');
   for (const sql of TECH_SCHEMA) await env.DB.prepare(sql).run();
   for (const sql of TECH_MIGRATIONS) await env.DB.prepare(sql).run().catch(() => {});
+  await (await import('./timers.mjs')).timersSchema(env);
   const c = await env.DB.prepare('SELECT COUNT(*) AS n FROM stations').first();
   // Один batch вместо 109 отдельных запросов: на бесплатном тарифе лимит 50 подзапросов на вызов.
   if (!c || c.n < STATIONS.length) {
@@ -92,7 +93,7 @@ export async function createTicket(env, d) {
 
 // Переходы статусов: кто и откуда может перевести задачу.
 export const ACTIONS = {
-  take:   { from: ['new'], to: 'in_progress', who: 'assignee', ru: 'взял(а) в работу' },
+  take:   { from: ['new'], to: 'in_progress', who: 'assignee', ru: 'принял(а) в работу' },
   review: { from: ['in_progress', 'blocked'], to: 'review', who: 'assignee', ru: 'отправил(а) на проверку' },
   block:  { from: ['new', 'in_progress'], to: 'blocked', who: 'assignee', ru: 'сообщил(а) о блокере' },
   unblock:{ from: ['blocked'], to: 'in_progress', who: 'assignee', ru: 'снял(а) блокер' },
@@ -112,8 +113,11 @@ export async function applyAction(env, user, ticketId, action, detail = '') {
   if (!a.from.includes(t.status)) return { ok: false, error: `Сейчас статус «${STATUS_RU[t.status]}», действие недоступно` };
   const now = iso();
   // Оптимистичная проверка: меняем только если статус не изменился с момента чтения.
-  const r = await env.DB.prepare(`UPDATE tickets SET status=?, updated_at=?, closed_at=?, block_reason=? WHERE id=? AND status=?`)
-    .bind(a.to, now, a.to === 'closed' ? now : null, action === 'block' ? (detail || 'без причины') : (a.to === 'in_progress' ? null : t.block_reason), ticketId, t.status).run();
+  // Таймеры (16.12): принятие — первый выход из «Новая»; выполнение — сдача на проверку, возврат его сбрасывает.
+  const acc = t.accepted_at || (t.status === 'new' ? now : null);
+  const done = action === 'review' ? now : action === 'return' ? null : action === 'accept' ? (t.done_at || now) : (t.done_at || null);
+  const r = await env.DB.prepare(`UPDATE tickets SET status=?, updated_at=?, closed_at=?, block_reason=?, accepted_at=?, done_at=? WHERE id=? AND status=?`)
+    .bind(a.to, now, a.to === 'closed' ? now : null, action === 'block' ? (detail || 'без причины') : (a.to === 'in_progress' ? null : t.block_reason), acc, done, ticketId, t.status).run();
   if (!r.meta.changes) return { ok: false, error: 'Задачу только что изменил кто-то другой, обновите' };
   await addEvent(env, ticketId, user.tg_id, action, detail);
   const nt = await getTicket(env, ticketId);

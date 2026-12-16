@@ -7,6 +7,7 @@ import { dirPerson, deskRole, isDeskAdmin, isStaff } from './teamdir.mjs';
 import { onClientMessage } from './client.mjs';
 import { onIntakeMessage } from './intake.mjs';
 import { kbText } from './kb.mjs';
+import { timersText, avgTimers, dur } from './timers.mjs';
 import { hideRe, mentions, hiddenForChat, scrubMessage } from './hidden.mjs';
 import { rosterMatch } from './team.mjs';
 import { confirmLogin } from './tglogin.mjs';
@@ -58,9 +59,9 @@ export async function send(env, chatId, text, markup, meta) {
 
 export function ticketText(t) {
   const od = t.status !== 'closed' && t.status !== 'review' && new Date(t.due_at).getTime() < Date.now();
-  return `🎫 <b>${ticketNo(t.id)}</b> · ${esc(t.title)}\nСтатус: ${STATUS_RU[t.status]}${od ? ' · ⚠️ просрочено' : ''}\nПриоритет: ${t.priority}\nИсполнитель: ${esc(t.assignee_name)} (${esc(t.assignee_department)})\nСрок: ${fmt(t.due_at)}${t.station ? `\nСтанция: ${esc(t.station)}` : ''}${t.block_reason && t.status === 'blocked' ? `\nБлокер: ${esc(t.block_reason)}` : ''}\nПостановщик: ${esc(t.author_name)}\n\nРезультат: ${esc(t.description)}`;
+  return `🎫 <b>${ticketNo(t.id)}</b> · ${esc(t.title)}\nСтатус: ${STATUS_RU[t.status]}${od ? ' · ⚠️ просрочено' : ''}\nПриоритет: ${t.priority}\nИсполнитель: ${esc(t.assignee_name)} (${esc(t.assignee_department)})\nСрок: ${fmt(t.due_at)}${timersText(t)}${t.station ? `\nСтанция: ${esc(t.station)}` : ''}${t.block_reason && t.status === 'blocked' ? `\nБлокер: ${esc(t.block_reason)}` : ''}\nПостановщик: ${esc(t.author_name)}\n\nРезультат: ${esc(t.description)}`;
 }
-const EV_RU = { ai_review: 'Бот проверил результат', handoff: 'Передана дальше', ai_fix: 'Дорабатывает по замечаниям бота', ai_declined: 'Сдал(а) без учёта замечаний бота', late_reason: 'Причина просрочки', created: 'Поставлена', take: 'Взял(а) в работу', block: 'Блокер', unblock: 'Снят блокер', review: 'Сдал(а) на проверку', accept: 'Принята, закрыта', return: 'Возвращена в работу' };
+const EV_RU = { ai_review: 'Бот проверил результат', handoff: 'Передана дальше', ai_fix: 'Дорабатывает по замечаниям бота', ai_declined: 'Сдал(а) без учёта замечаний бота', late_reason: 'Причина просрочки', created: 'Поставлена', take: 'Принял(а) в работу', block: 'Блокер', unblock: 'Снят блокер', review: 'Сдал(а) на проверку', accept: 'Принята, закрыта', return: 'Возвращена в работу' };
 // История задачи: кто и когда поставил, взял, сдал, закрыл.
 export async function historyText(env, id) {
   const ev = (await env.DB.prepare('SELECT event_type, created_at FROM events WHERE ticket_id=? ORDER BY id').bind(id).all()).results || [];
@@ -78,7 +79,7 @@ export const reviewButtons = t => kb([[['✔️ Принять', `t:${t.id}:acce
 function ticketButtons(u, t) {
   const b = [];
   const mine = u.tg_id === t.assignee_id, boss = u.role === 'admin' || u.role === 'director' || (u.role === 'manager' && (u.department === t.assignee_department || u.tg_id === t.author_id));
-  if (t.status === 'new' && (mine || boss)) b.push(['▶️ Взять', `t:${t.id}:take`]);
+  if (t.status === 'new' && (mine || boss)) b.push(['▶️ Принял в работу', `t:${t.id}:take`]);
   if (['in_progress', 'blocked'].includes(t.status) && (mine || boss)) b.push(['✅ На проверку', `t:${t.id}:review`]);
   if (t.status === 'blocked' && (mine || boss)) b.push(['↩️ Снять блокер', `t:${t.id}:unblock`]);
   if (t.status === 'review' && boss) { b.push(['✔️ Принять', `t:${t.id}:accept`]); b.push(['↩️ Вернуть', `t:${t.id}:return`]); }
@@ -160,7 +161,7 @@ export async function notifyAssignee(env, t, actorId, prefix = '🆕 Вам за
   if (t.assignee_id === actorId) return { ok: true, self: true };
   // Руководителю — ещё кнопки «Передать: …» своей команде (принять или делегировать).
   const a = await getUser(env, t.assignee_id);
-  let rows = [[['▶️ Взять в работу', `t:${t.id}:take`]]];
+  let rows = [[['▶️ Принял в работу', `t:${t.id}:take`]]];
   if (a && ['manager', 'director'].includes(a.role)) {
     const hint = String(t.description || '').match(/Предложено передать: (.+)$/m)?.[1];
     const team = ((await env.DB.prepare("SELECT tg_id, full_name FROM users WHERE department=? AND tg_id<>? AND role IN ('employee','manager') ORDER BY full_name").bind(a.department, a.tg_id).all()).results || [])
@@ -322,7 +323,13 @@ export async function reportText(env, u, weekly) {
   const week = (await q("SELECT COUNT(*) AS n" + base + " AND t.status='closed' AND t.closed_at>=?", iso(Date.now() - 7 * 864e5)).first())?.n || 0;
   const bl = (await q("SELECT t.id,t.title" + base + " AND t.status='blocked' ORDER BY t.due_at LIMIT 10").all()).results || [];
   const open = (counts.new || 0) + (counts.in_progress || 0) + (counts.blocked || 0) + (counts.review || 0);
-  return `📊 EnerGo · ${weekly ? 'Неделя' : 'Отчёт'}${scoped ? '\nОтдел: ' + esc(u.department) : ''}\n\nОткрытые: ${open}\nВ работе: ${counts.in_progress || 0}\nБлокеры: ${counts.blocked || 0}\nНа проверке: ${counts.review || 0}\nПросрочено: ${overdue}\nЗакрыто за 7 дней: ${week}${bl.length ? '\n\nБлокеры:\n' + bl.map(x => `${ticketNo(x.id)} ${esc(x.title)}`).join('\n') : ''}`;
+  // Таймеры (16.12): средние по задачам, выполненным за 7 дней, и самая долгая из открытых.
+  const doneRows = (await q("SELECT t.*" + base + " AND t.done_at>=?", iso(Date.now() - 7 * 864e5)).all()).results || [];
+  const av = avgTimers(doneRows);
+  const longest = (await q("SELECT t.*" + base + " AND t.status IN ('new','in_progress','blocked') ORDER BY t.created_at LIMIT 1").first()) || null;
+  const tm = (av ? `\n\n⏱ Выполнено за 7 дней: ${av.n}\nВ среднем с постановки: ${dur(av.total)}\nВ среднем с принятия: ${dur(av.work)}` : '')
+    + (longest ? `\n⏳ Дольше всех открыта: ${ticketNo(longest.id)} · ${dur(Date.now() - new Date(longest.created_at).getTime())}` : '');
+  return `📊 EnerGo · ${weekly ? 'Неделя' : 'Отчёт'}${scoped ? '\nОтдел: ' + esc(u.department) : ''}\n\nОткрытые: ${open}\nВ работе: ${counts.in_progress || 0}\nБлокеры: ${counts.blocked || 0}\nНа проверке: ${counts.review || 0}\nПросрочено: ${overdue}\nЗакрыто за 7 дней: ${week}${tm}${bl.length ? '\n\nБлокеры:\n' + bl.map(x => `${ticketNo(x.id)} ${esc(x.title)}`).join('\n') : ''}`;
 }
 
 async function handleCallback(env, u, cq) {

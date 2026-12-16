@@ -40,7 +40,11 @@ test('Полный путь: доставка → взяла (постановщ
   const t = await env.DB.prepare('SELECT * FROM tickets WHERE id=1').first();
   assert.equal(t.status, 'closed'); assert.ok(t.closed_at);
   const card = to(sent, 1).at(-1).text;
-  for (const s of ['Поставлена', 'Взял(а) в работу', 'Сдал(а) на проверку', 'Принята, закрыта']) assert.ok(card.includes(s), s);
+  for (const s of ['Поставлена', 'Принял(а) в работу', 'Сдал(а) на проверку', 'Принята, закрыта']) assert.ok(card.includes(s), s);
+  // Два таймера (16.12): постановка → выполнение и принятие → выполнение.
+  assert.ok(t.accepted_at && t.done_at, 'время принятия и выполнения записано');
+  assert.ok(t.created_at <= t.accepted_at && t.accepted_at <= t.done_at);
+  assert.match(card, /⏱ С постановки: \d+ мин\n⏱ С принятия: \d+ мин/);
   assert.match(to(sent, 2).at(-1).text, /Принято/);
 });
 

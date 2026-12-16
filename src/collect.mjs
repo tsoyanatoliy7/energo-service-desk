@@ -142,7 +142,9 @@ async function linkedTicket(env, tgId, to) {
   const k = await env.DB.prepare('SELECT value FROM settings WHERE key=?').bind('collect_ticket:' + tgId).first().catch(() => null);
   if (!k?.value) return;
   const from = to === 'review' ? ['new', 'in_progress'] : ['new'];
-  await env.DB.prepare(`UPDATE tickets SET status=?, updated_at=? WHERE id=? AND status IN (${from.map(() => '?').join(',')})`).bind(to, iso(), Number(k.value), ...from).run().catch(() => {});
+  const now = iso();
+  await env.DB.prepare(`UPDATE tickets SET status=?, updated_at=?, accepted_at=COALESCE(accepted_at, ?), done_at=? WHERE id=? AND status IN (${from.map(() => '?').join(',')})`)
+    .bind(to, now, now, to === 'review' ? now : null, Number(k.value), ...from).run().catch(() => {});
 }
 
 /** Сообщение в личку, пока приём открыт. true — обработано здесь. */

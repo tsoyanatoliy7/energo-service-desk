@@ -7,6 +7,7 @@ import { syncDir } from './teamdir.mjs';
 import { escalators, isOwner } from './review.mjs';
 import { sweepGroups } from './autotask.mjs';
 import { morningDigest } from './tech.mjs';
+import { timers, dur } from './timers.mjs';
 
 const H = 3600e3;
 const esc = s => String(s ?? '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
@@ -41,8 +42,8 @@ export async function chase(env, now = Date.now()) {
       // 2) Не взял за час — напоминание исполнителю (раз в 2 часа).
       const nl = await lastSent(env, t.id, 'nudge');
       if (age >= H && (!nl || now - new Date(nl).getTime() >= 2 * H - 60e3)) {
-        await send(env, t.assignee_id, `⏳ Вы ещё не взяли задачу ${ticketNo(t.id)} · ${esc(t.title)}\nСрок: ${fmt(t.due_at)}. Нажмите «Взять в работу» или напишите, что мешает.`,
-          { inline_keyboard: [[{ text: '▶️ Взять в работу', callback_data: `t:${t.id}:take` }]] }, { ticket_id: t.id, kind: 'nudge' });
+        await send(env, t.assignee_id, `⏳ Вы ещё не взяли задачу ${ticketNo(t.id)} · ${esc(t.title)}\nСрок: ${fmt(t.due_at)}. Нажмите «Принял в работу» или напишите, что мешает.`,
+          { inline_keyboard: [[{ text: '▶️ Принял в работу', callback_data: `t:${t.id}:take` }]] }, { ticket_id: t.id, kind: 'nudge' });
         out.nudged++;
       }
       // 3) Не взял за 3 часа — эскалация постановщику и руководителю отдела (один раз).
@@ -122,7 +123,7 @@ export async function personal(env, now = Date.now()) {
   for (const t of rows) { if (!by.has(t.assignee_id)) by.set(t.assignee_id, []); by.get(t.assignee_id).push(t); }
   const RU = { new: 'не взята', in_progress: 'в работе', blocked: 'блокер', review: 'на проверке' };
   for (const [id, list] of by) {
-    const lines = list.map(t => `${new Date(t.due_at).getTime() < now && t.status !== 'review' ? '⚠️' : '•'} ${ticketNo(t.id)} · ${esc(t.title)} · ${RU[t.status]} · до ${fmt(t.due_at)}`);
+    const lines = list.map(t => `${new Date(t.due_at).getTime() < now && t.status !== 'review' ? '⚠️' : '•'} ${ticketNo(t.id)} · ${esc(t.title)} · ${RU[t.status]} · до ${fmt(t.due_at)} · ⏱ ${dur(timers(t, now)?.total)}`);
     const late = lines.some(l => l.startsWith('⚠️'));
     await send(env, id, `☀️ Доброе утро! Ваши задачи (${list.length}):\n${lines.join('\n')}${late ? '\n\n⚠️ Просрочено: напишите причину «По EG-… причина: …» или сдайте результат.' : ''}`, undefined, { kind: 'personal' });
   }
