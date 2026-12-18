@@ -1,7 +1,7 @@
 // Расписания (Cron в UTC): каждые 15 минут — напоминания; 04:00 UTC (09:00 Ташкент) — утренний отчёт и личные списки (опрос Виктора 07.12);
 // понедельник 04:10 UTC (09:10 Ташкент) — недельный отчёт.
 import { iso, ticketNo } from './db.mjs';
-import { send, reportText, fmt, notifyAssignee } from './bot.mjs';
+import { send, reportText, fmt, notifyAssignee, doneCard, reviewButtons } from './bot.mjs';
 import { activeGroups } from './groups.mjs';
 import { syncDir } from './teamdir.mjs';
 import { escalators, isOwner } from './review.mjs';
@@ -55,8 +55,7 @@ export async function chase(env, now = Date.now()) {
       // 4) Висит на проверке больше 24 часов — напомнить постановщику.
       const since = new Date(t.updated_at).getTime(), rl = await lastSent(env, t.id, 'review_wait');
       if (now - since >= 24 * H && (!rl || now - new Date(rl).getTime() >= 24 * H - 60e3)) {
-        await send(env, t.author_id, `📨 ${ticketNo(t.id)} ждёт вашей проверки с ${fmt(t.updated_at)}: ${esc(t.title)}`,
-          { inline_keyboard: [[{ text: '✔️ Принять', callback_data: `t:${t.id}:accept` }, { text: '↩️ Вернуть', callback_data: `t:${t.id}:return` }]] }, { ticket_id: t.id, kind: 'review_wait' });
+        await send(env, t.author_id, await doneCard(env, t, 'ждёт вашей проверки'), reviewButtons(t), { ticket_id: t.id, kind: 'review_wait' });
         out.review++;
       }
       // 4а) Постановщик не принял за 48 часов — эскалация Виктору и Сардору (решение Анатолия 07.12), один раз.

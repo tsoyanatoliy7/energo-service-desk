@@ -97,7 +97,7 @@ async function finalReview(env, u, t, result, deps, { ai, declined }) {
   if (!r.ok) return { ok: false, text: r.error };
   const tk = r.ticket;
   const note = declined ? `\n\n⚠️ ${esc(u.full_name)} отказался(лась) учесть замечания и альтернативный взгляд бота.` : `\n\n✅ ${esc(u.full_name)} доработал(а) по замечаниям бота.`;
-  if (tk.author_id !== u.tg_id) await send2(deps, env, tk.author_id, `📨 ${ticketNo(tk.id)} на проверке\n\n${deps.ticketText(tk)}\n\nСдано: ${esc(String(result).replace(/^по\s+eg-?\d+[\s,.:—-]*(сделано|сделал[аи]?|готово)?[\s:—-]*/i, ''))}\n\n${aiBlock(ai)}${note}`, deps.reviewButtons(tk), tk.id, 'review');
+  if (tk.author_id !== u.tg_id) await send2(deps, env, tk.author_id, `${await deps.doneCard(env, tk)}\n\n${aiBlock(ai)}${note}`, deps.reviewButtons(tk), tk.id, 'review');
   return { ok: true, ticket: tk, text: `${ticketNo(tk.id)} отправлена на проверку. Принимает: ${esc(tk.author_name)}.` };
 }
 const send2 = (deps, env, to, text, kb, id, kind) => deps.send(env, to, text, kb, { ticket_id: id, kind });

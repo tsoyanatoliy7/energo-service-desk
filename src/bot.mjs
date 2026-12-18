@@ -7,7 +7,7 @@ import { dirPerson, deskRole, isDeskAdmin, isStaff } from './teamdir.mjs';
 import { onClientMessage } from './client.mjs';
 import { onIntakeMessage } from './intake.mjs';
 import { kbText } from './kb.mjs';
-import { timersText, avgTimers, dur } from './timers.mjs';
+import { timersText, avgTimers, dur, timers } from './timers.mjs';
 import { hideRe, mentions, hiddenForChat, scrubMessage } from './hidden.mjs';
 import { rosterMatch } from './team.mjs';
 import { confirmLogin } from './tglogin.mjs';
@@ -59,9 +59,9 @@ export async function send(env, chatId, text, markup, meta) {
 
 export function ticketText(t) {
   const od = t.status !== 'closed' && t.status !== 'review' && new Date(t.due_at).getTime() < Date.now();
-  return `🎫 <b>${ticketNo(t.id)}</b> · ${esc(t.title)}\nСтатус: ${STATUS_RU[t.status]}${od ? ' · ⚠️ просрочено' : ''}\nПриоритет: ${t.priority}\nИсполнитель: ${esc(t.assignee_name)} (${esc(t.assignee_department)})\nСрок: ${fmt(t.due_at)}${timersText(t)}${t.station ? `\nСтанция: ${esc(t.station)}` : ''}${t.block_reason && t.status === 'blocked' ? `\nБлокер: ${esc(t.block_reason)}` : ''}\nПостановщик: ${esc(t.author_name)}\n\nРезультат: ${esc(t.description)}`;
+  return `🎫 <b>${ticketNo(t.id)}</b> · ${esc(t.title)}\nСтатус: ${STATUS_RU[t.status]}${od ? ' · ⚠️ просрочено' : ''}\nПриоритет: ${t.priority}\nИсполнитель: ${esc(t.assignee_name)} (${esc(t.assignee_department)})\nСрок: ${fmt(t.due_at)}${timersText(t)}${t.station ? `\nСтанция: ${esc(t.station)}` : ''}${t.block_reason && t.status === 'blocked' ? `\nБлокер: ${esc(t.block_reason)}` : ''}\nПостановщик: ${esc(t.author_name)}\n\nЧто нужно сделать: ${esc(t.description)}`;
 }
-const EV_RU = { ai_review: 'Бот проверил результат', handoff: 'Передана дальше', ai_fix: 'Дорабатывает по замечаниям бота', ai_declined: 'Сдал(а) без учёта замечаний бота', late_reason: 'Причина просрочки', created: 'Поставлена', take: 'Принял(а) в работу', block: 'Блокер', unblock: 'Снят блокер', review: 'Сдал(а) на проверку', accept: 'Принята, закрыта', return: 'Возвращена в работу' };
+const EV_RU = { ai_review: 'Бот проверил результат', handoff: 'Передана дальше', ai_fix: 'Дорабатывает по замечаниям бота', ai_declined: 'Сдал(а) без учёта замечаний бота', late_reason: 'Причина просрочки', created: 'Поставлена', take: 'Принял(а) в работу', block: 'Блокер', unblock: 'Снят блокер', review: 'Сдал(а) на проверку', accept: 'Принята, закрыта', close: 'Закрыта как выполненная', return: 'Возвращена в работу' };
 // История задачи: кто и когда поставил, взял, сдал, закрыл.
 export async function historyText(env, id) {
   const ev = (await env.DB.prepare('SELECT event_type, created_at FROM events WHERE ticket_id=? ORDER BY id').bind(id).all()).results || [];
@@ -75,14 +75,36 @@ export async function partsText(env, t) {
   return p.length > 1 ? `\n\n👥 Общая задача ${ticketNo(t.parent_id)}:\n` + p.map(x => `${ticketNo(x.id)} · ${esc(x.full_name)}: ${RU[x.status] || x.status}`).join('\n') : '';
 }
 export async function cardText(env, t) { return ticketText(t) + await partsText(env, t) + await historyText(env, t.id); }
-export const reviewButtons = t => kb([[['✔️ Принять', `t:${t.id}:accept`], ['↩️ Вернуть', `t:${t.id}:return`]]]);
+export const reviewButtons = t => kb([[['✔️ Принять и закрыть', `t:${t.id}:accept`], ['↩️ Вернуть на доработку', `t:${t.id}:return`]]]);
+// Что исполнитель сдал: текст последней сдачи, иначе последнее сообщение исполнителя по задаче.
+export async function lastResult(env, t) {
+  const ev = (await env.DB.prepare("SELECT event_type, actor_id, detail FROM events WHERE ticket_id=? AND event_type IN ('review','note') ORDER BY id DESC LIMIT 20").bind(t.id).all()).results || [];
+  const clean = s => String(s || '').replace(/^(задача\s+)?(по\s+)?eg-?\d+[\s,.:—-]*/i, '').replace(/^(сделано|сделал[аи]?|готово|результат)[\s:—-]+/i, '').trim();
+  const ok = s => clean(s).length >= 3 && !/^(из группы|при сдаче)$/i.test(clean(s));
+  const r = ev.find(e => e.event_type === 'review' && ok(e.detail)) || ev.find(e => e.event_type === 'note' && e.actor_id === t.assignee_id && ok(e.detail));
+  return r ? clean(r.detail) : '';
+}
+/** Понятное уведомление постановщику о сдаче (18.12 Анатолий): что нужно было, что сделано, срок, два таймера, кнопки. */
+export async function doneCard(env, t, head = 'на проверке') {
+  const res = await lastResult(env, t);
+  const doneMs = new Date(t.done_at || t.updated_at || Date.now()).getTime(), dueMs = new Date(t.due_at).getTime();
+  const late = doneMs - dueMs;
+  const x = timers(t);
+  return `📨 <b>${ticketNo(t.id)} ${head}</b> · ${esc(t.title)}\n👤 Исполнитель: ${esc(t.assignee_name)}`
+    + `\n🎯 Что нужно было: ${esc(t.description)}`
+    + `\n📝 Что сделано: ${res ? esc(res.slice(0, 1500)) : 'исполнитель не написал, только нажал «Сдать». Уточните у него или верните на доработку.'}`
+    + `\n📅 Срок: ${fmt(t.due_at)} · сдана ${fmt(new Date(doneMs).toISOString())} ${late > 60e3 ? `(⚠️ опоздание ${dur(late)})` : '(в срок ✅)'}`
+    + (x ? `\n⏱ С постановки: ${dur(x.total)}\n⏱ С принятия: ${x.work == null ? '—' : dur(x.work)}` : '')
+    + `\n\nПроверьте результат и нажмите кнопку 👇`;
+}
 function ticketButtons(u, t) {
   const b = [];
   const mine = u.tg_id === t.assignee_id, boss = u.role === 'admin' || u.role === 'director' || (u.role === 'manager' && (u.department === t.assignee_department || u.tg_id === t.author_id));
   if (t.status === 'new' && (mine || boss)) b.push(['▶️ Принял в работу', `t:${t.id}:take`]);
   if (['in_progress', 'blocked'].includes(t.status) && (mine || boss)) b.push(['✅ На проверку', `t:${t.id}:review`]);
   if (t.status === 'blocked' && (mine || boss)) b.push(['↩️ Снять блокер', `t:${t.id}:unblock`]);
-  if (t.status === 'review' && boss) { b.push(['✔️ Принять', `t:${t.id}:accept`]); b.push(['↩️ Вернуть', `t:${t.id}:return`]); }
+  if (t.status === 'review' && boss) { b.push(['✔️ Принять и закрыть', `t:${t.id}:accept`]); b.push(['↩️ Вернуть', `t:${t.id}:return`]); }
+  if (['new', 'in_progress', 'blocked'].includes(t.status) && boss && !mine) return kb([b, [['✔️ Выполнена, закрыть', `t:${t.id}:close`]]]);
   return b.length ? kb([b]) : undefined;
 }
 
@@ -173,19 +195,19 @@ export async function notifyAssignee(env, t, actorId, prefix = '🆕 Вам за
   return r;
 }
 export async function notifyAfterAction(env, t, actor, action) {
-  if (action === 'accept') {
+  if (action === 'accept' || action === 'close') {
     if (t.parent_id) {
       const left = await env.DB.prepare("SELECT COUNT(*) AS n FROM tickets WHERE parent_id=? AND status<>'closed'").bind(t.parent_id).first();
       if (!left?.n) { await send(env, t.author_id, `✅ Общая задача ${ticketNo(t.parent_id)} · ${esc(t.title)}: все части приняты, закрыта.`, undefined, { ticket_id: t.parent_id, kind: 'parent_closed' }); await groupNotice(env, await getTicket(env, t.parent_id), 'closed', send); }
     } else await groupNotice(env, t, 'closed', send);
   }
   if (['take', 'unblock'].includes(action) && t.author_id !== actor.tg_id) await send(env, t.author_id, `▶️ ${esc(actor.full_name)} ${action === 'take' ? 'взял(а) в работу' : 'снял(а) блокер'}: ${ticketNo(t.id)} · ${esc(t.title)}\nСрок: ${fmt(t.due_at)}`, undefined, { ticket_id: t.id, kind: action });
-  if (action === 'review' && t.author_id !== actor.tg_id) await send(env, t.author_id, `📨 ${ticketNo(t.id)} на проверке\n\n` + ticketText(t), reviewButtons(t), { ticket_id: t.id, kind: 'review' });
+  if (action === 'review' && t.author_id !== actor.tg_id) await send(env, t.author_id, await doneCard(env, t), reviewButtons(t), { ticket_id: t.id, kind: 'review' });
   if (action === 'block' && t.author_id !== actor.tg_id) await send(env, t.author_id, `⛔ ${ticketNo(t.id)}: блокер\n${esc(t.block_reason)}`, undefined, { ticket_id: t.id, kind: 'blocked' });
-  if (['accept', 'return'].includes(action) && t.assignee_id !== actor.tg_id) await send(env, t.assignee_id, `${action === 'accept' ? '✔️ Принято' : '↩️ Возвращено в работу'}: ${ticketNo(t.id)} ${esc(t.title)}`, undefined, { ticket_id: t.id, kind: action });
+  if (['accept', 'close', 'return'].includes(action) && t.assignee_id !== actor.tg_id) await send(env, t.assignee_id, `${action !== 'return' ? '✔️ Принято' : '↩️ Возвращено в работу'}: ${ticketNo(t.id)} ${esc(t.title)}`, undefined, { ticket_id: t.id, kind: action });
 }
 
-const deps = () => ({ send, notifyAfterAction, ticketText, reviewButtons, fmt, notifyAssignee });
+const deps = () => ({ send, notifyAfterAction, ticketText, reviewButtons, fmt, notifyAssignee, doneCard });
 /** Сдать работу (с проверкой ИИ). */
 export const submit = (env, u, t, text) => submitWork(env, u, t, text, deps());
 
