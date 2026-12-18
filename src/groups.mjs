@@ -10,6 +10,8 @@ import { isDeskAdmin } from './teamdir.mjs';
 import { isOwner } from './review.mjs';
 import { isTechTitle } from './tech.mjs';
 import { isCcTitle, takeJoinMode } from './learn.mjs';
+/** «Напиши в группу [название]: текст» / «Опубликуй в группе …: …». [1]/[2] — название группы (может не быть), [3] — текст. */
+export const POST_RE = /^(?:напиши|опубликуй|отправь|сообщи)\s+(?:в\s+)?групп[уеы]\s*(?:«([^»]+)»|([^:\n]{0,40}?))?\s*:\s*([\s\S]{2,3500})$/i;
 
 export const GROUP_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS tg_groups (chat_id INTEGER PRIMARY KEY, title TEXT NOT NULL, department TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, added_by INTEGER, created_at TEXT NOT NULL)`,
@@ -115,6 +117,12 @@ export async function onGroupMessage(env, msg, { send, tg, handleText, notifyAss
     return true;
   }
   if (!text) return true;
+  // 18.12 Анатолий: «@бот напиши в группу: …» от руководителя — бот публикует текст здесь же.
+  const pm = text.match(POST_RE);
+  if (pm && ['admin', 'director'].includes(u.role)) {
+    await send(env, chat.id, esc(pm[3].trim()), undefined, { kind: 'announce' });
+    return true;
+  }
   const ok = await handleText(env, u, u.tg_id, text);
   if (ok && ok.ok === false) {
     await send(env, chat.id, `${esc(from.first_name || '')}, не могу написать вам в личку. Откройте @${esc(env.BOT_USERNAME)} и нажмите Start, потом повторите.`);

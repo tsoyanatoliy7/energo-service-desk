@@ -1,4 +1,4 @@
-import { onMyChatMember, onGroupMessage, groupNotice } from './groups.mjs';
+import { onMyChatMember, onGroupMessage, groupNotice, POST_RE } from './groups.mjs';
 import { onTechMessage, onOfflineMessage, ruleFor } from './tech.mjs';
 import { onCcMessage, stationReport } from './learn.mjs';
 import { isPayment, handlePayment } from './payments.mjs';
@@ -241,6 +241,17 @@ async function handleText(env, u, chatId, text, opts = {}) {
     if (!t || !canRead(u, t)) return send(env, chatId, `Задача ${ticketNo(+rm[1])} не найдена или недоступна.`);
     return send(env, chatId, await saveLateReason(env, u, t, rm[2].trim(), send));
   }
+  // 18.12 Анатолий: «Напиши в группу Operational: …» в личке — бот показывает текст и публикует после кнопки.
+  const pm = text.match(POST_RE);
+  if (pm && ['admin', 'director'].includes(u.role)) {
+    const name = String(pm[1] || pm[2] || '').trim().toLowerCase();
+    const gs = (await env.DB.prepare("SELECT chat_id, title, mode FROM tg_groups WHERE active=1 AND COALESCE(mode,'') NOT IN ('tech','cc','intake')").all()).results || [];
+    const pick = name ? gs.filter(g => g.title.toLowerCase().includes(name.replace(/^energo\s*/, ''))) : gs.filter(g => g.mode === 'office');
+    if (pick.length !== 1) return send(env, chatId, `В какую группу? Напишите так: «Напиши в группу Operational: текст».\nДоступны: ${gs.map(g => '«' + esc(g.title) + '»').join(', ') || 'нет'}.`);
+    const tok = newToken();
+    await env.DB.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').bind('post:' + tok, JSON.stringify({ chat_id: pick[0].chat_id, title: pick[0].title, text: pm[3].trim(), by: u.tg_id })).run();
+    return send(env, chatId, `📣 Опубликую в группе «${esc(pick[0].title)}»:\n\n${esc(pm[3].trim())}`, kb([[['📤 Отправить', `pp:${tok}`], ['✖️ Отмена', `pq:${tok}`]]]));
+  }
   const it = intentOf(text, { draft, topic });
 
   if (it.kind === 'draft_cancel') { await clearSession(env, chatId); return send(env, chatId, 'Отменил, ничего не записал.'); }
@@ -419,6 +430,19 @@ async function handleCallback(env, u, cq) {
     const d = sess.payload, a = await getUser(env, d.assignee_id);
     const r = await send(env, d.assignee_id, `📩 Запрос от ${esc(u.full_name)} (не задача, без срока):\n${esc(d.source_text || d.title)}`, undefined, { kind: 'request' });
     return send(env, chatId, r?.ok ? `Отправил запрос: ${esc(a?.full_name || '')}.` : `Не доставил: ${esc(a?.full_name || '')} ещё не открыл(а) бота.`);
+  }
+  m = data.match(/^p([pq]):([0-9a-f]{12})$/);
+  if (m) {
+    const row = await env.DB.prepare('SELECT value FROM settings WHERE key=?').bind('post:' + m[2]).first();
+    if (!row) return ack('Уже отправлено или отменено');
+    await env.DB.prepare('DELETE FROM settings WHERE key=?').bind('post:' + m[2]).run();
+    await dropButtons();
+    if (m[1] === 'q') { await ack('Отменено'); return send(env, chatId, 'Отменил, в группу ничего не ушло.'); }
+    const p = JSON.parse(row.value);
+    if (!['admin', 'director'].includes(u.role)) return ack('Нет прав');
+    const r = await send(env, p.chat_id, esc(p.text), undefined, { kind: 'announce' });
+    await ack(r?.ok ? 'Отправлено' : 'Не отправилось');
+    return send(env, chatId, r?.ok ? `✅ Опубликовал в «${esc(p.title)}».` : `Не получилось отправить в «${esc(p.title)}»: ${esc(r?.description || 'ошибка Telegram')}.`);
   }
   m = data.match(/^rd:(\d+)$/);
   if (m) {
