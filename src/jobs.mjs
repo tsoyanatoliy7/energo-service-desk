@@ -44,6 +44,8 @@ export const SEED_JOBS = [
   // 18.12.2026, Анатолий добавил бота в «EnerGo Operational» (весь офис). Бот подключил её молча как колл-центр (cc) — неверно.
   // Режим office: молчит, запоминает участников, участники подключаются по Start без подтверждения.
   { tag: 'office-operational-1812', kind: 'groupmode', payload: { chat_id: -1002648906335, mode: 'office', department: 'Руководство' } },
+  // 18.12 12:44: бот принял «Спроси в группе Operational…» за задачу Анатолия — висящий черновик снять.
+  { tag: 'clear-draft-anatoliy-1812', kind: 'clearsession', payload: { tg_id: 465302552 } },
 ];
 async function seedJobs(env) {
   if (!env.PAY_CHAT_ID) return; // только боевой бот (переменная есть лишь в production)
@@ -63,7 +65,7 @@ export async function runJobs(env, { send, fmt }) {
     const lock = await env.DB.prepare('UPDATE bot_jobs SET done_at=? WHERE id=? AND done_at IS NULL').bind(iso(), j.id).run();
     if (!lock.meta.changes) continue;
     let result;
-    try { result = j.kind === 'remind' ? await remind(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'cleanup' ? await cleanup(env, JSON.parse(j.payload)) : j.kind === 'task' ? await task(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'ask' ? await ask(env, JSON.parse(j.payload), { send }) : j.kind === 'ticket' ? await ticketFor(env, JSON.parse(j.payload)) : j.kind === 'post' ? await post(env, JSON.parse(j.payload), { send }) : j.kind === 'groupmode' ? await groupMode(env, JSON.parse(j.payload)) : j.kind === 'close' ? await closeTicket(env, JSON.parse(j.payload)) : { error: 'unknown kind' }; }
+    try { result = j.kind === 'remind' ? await remind(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'cleanup' ? await cleanup(env, JSON.parse(j.payload)) : j.kind === 'task' ? await task(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'ask' ? await ask(env, JSON.parse(j.payload), { send }) : j.kind === 'ticket' ? await ticketFor(env, JSON.parse(j.payload)) : j.kind === 'post' ? await post(env, JSON.parse(j.payload), { send }) : j.kind === 'groupmode' ? await groupMode(env, JSON.parse(j.payload)) : j.kind === 'clearsession' ? await env.DB.prepare("DELETE FROM sessions WHERE tg_id=? AND kind='draft'").bind(JSON.parse(j.payload).tg_id).run().then(r => ({ cleared: r.meta.changes })) : j.kind === 'close' ? await closeTicket(env, JSON.parse(j.payload)) : { error: 'unknown kind' }; }
     catch (e) { result = { error: String(e?.message || e).slice(0, 200) }; }
     await env.DB.prepare('UPDATE bot_jobs SET result=? WHERE id=?').bind(JSON.stringify(result).slice(0, 2000), j.id).run();
     // Итог запроса материалов виден и без доступа к D1: KV сайта desk:jobres:<id> (30 дней).
