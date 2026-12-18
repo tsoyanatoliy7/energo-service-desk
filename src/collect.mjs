@@ -108,6 +108,15 @@ export async function ask(env, p0, { send, tg: tgCall = tgDefault }) {
 // («По EnerGo 6…», «По EnerGo 83 — кнопку отжали») ушли в сбор вместо обычной обработки.
 const WORK_RE = /\bEG[-\s]?\d|energo\s*-?\s*\d{1,3}\b|эз?с\s*№?\s*\d/i;
 const ASK_RE = /баз[аеуы] знаний|материал/i;
+// 18.12 Анатолий: «пусть бот собирает со всех информацию не только в личке, но и в группе» — пока приём открыт,
+// в группе берём голосовые, файлы и тексты по теме задания (процессы, CRM, скрипты…), рабочие вопросы по станциям — нет.
+const TOPIC_RE = /процесс|crm|скрипт|оператор|баз[аеуы] знаний|(?<![а-яё])тз(?![а-яё])|инструкц|регламент|колл-?центр|справочник|ocpi|сценари|шаблон/i;
+export function forGroupCollect(m) {
+  const t = String(m.text || m.caption || '');
+  if (WORK_RE.test(t)) return false;
+  if (fileOf(m)) return true;
+  return t.trim().length >= 3 && TOPIC_RE.test(t);
+}
 /** Брать ли сообщение в сбор: файл, ответ на запрос бота или обычный текст без признаков рабочего вопроса. */
 export function forCollect(m) {
   if (fileOf(m)) return !m.reply_to_message || ASK_RE.test(m.reply_to_message.text || '');
@@ -165,9 +174,10 @@ async function linkedTicket(env, tgId, to) {
 }
 
 /** Сообщение в личку, пока приём открыт. true — обработано здесь. */
-export async function onCollect(env, m, a, { send, tg }) {
-  const text = String(m.text || m.caption || '').trim();
-  if (!fileOf(m) && DONE_RE.test(text)) {
+export async function onCollect(env, m, a, { send, tg, group = null }) {
+  const text = (group ? `[группа «${group}»] ` : '') + String(m.text || m.caption || '').trim();
+  const to = group ? a.tg_id : m.chat.id;
+  if (!group && !fileOf(m) && DONE_RE.test(text)) {
     await env.DB.prepare('UPDATE collect_asks SET closed_at=? WHERE tg_id=?').bind(iso(), a.tg_id).run();
     await linkedTicket(env, a.tg_id, 'review');
     const n = await env.DB.prepare('SELECT COUNT(*) n FROM collect_items WHERE tg_id=? AND topic=?').bind(a.tg_id, a.topic).first();
@@ -205,6 +215,6 @@ export async function onCollect(env, m, a, { send, tg }) {
     if (prev?.n && !note) return true;
   }
   const said = heard ? `\n🎤 Распознал: «${esc(heard.length > 400 ? heard.slice(0, 400) + '…' : heard)}»` : '';
-  await send(env, m.chat.id, `📥 Сохранил${f?.file_name ? ` «${esc(f.file_name)}»` : heard ? ' голосовое' : ''}.${said}\nМожно присылать ещё, в том числе голосовыми. Когда всё, напишите «всё».${note}`);
+  await send(env, to, `📥 Сохранил${group ? ` из группы «${esc(group)}»` : ''}${f?.file_name ? ` «${esc(f.file_name)}»` : heard ? ' голосовое' : ''}.${said}\nМожно присылать ещё, в том числе голосовыми${group ? ' и сюда, в личку' : ''}. Когда всё, напишите «всё».${note}`, undefined, group ? { extra: { disable_notification: true } } : undefined);
   return true;
 }

@@ -11,7 +11,7 @@ import { timersText, avgTimers, dur, timers } from './timers.mjs';
 import { hideRe, mentions, hiddenForChat, scrubMessage } from './hidden.mjs';
 import { rosterMatch } from './team.mjs';
 import { confirmLogin } from './tglogin.mjs';
-import { activeAsk, onCollect, forCollect } from './collect.mjs';
+import { activeAsk, onCollect, forCollect, forGroupCollect } from './collect.mjs';
 import { canSet, SETTER_DENY, DUE_CHOICES, dueChoice, routeFor, canAssign, viaHead } from './rules.mjs';
 import { submitWork, onReviewCallback, REASON_RE, saveLateReason, passTo, canRedirect } from './review.mjs';
 // Логика Telegram-бота: доступ, черновики с одноразовым токеном, действия по задачам, вопросы.
@@ -523,6 +523,11 @@ export async function handleUpdate(env, upd) {
     if (upd.callback_query) return tg(env, 'answerCallbackQuery', { callback_query_id: upd.callback_query.id }).catch(() => {});
     if (chatType === 'private') return onClientMessage(env, upd.message, { send });
     return;
+  }
+  if (upd.message && (chatType === 'group' || chatType === 'supergroup') && upd.message.from && !upd.message.from.is_bot) {
+    const a = await activeAsk(env, upd.message.from.id);
+    if (a && forGroupCollect(upd.message) && await env.DB.prepare('SELECT 1 FROM tg_groups WHERE chat_id=? AND active=1').bind(upd.message.chat.id).first())
+      return onCollect(env, upd.message, a, { send, tg, group: upd.message.chat.title || 'группа' });
   }
   if (upd.message && (chatType === 'group' || chatType === 'supergroup')) return onGroupMessage(env, upd.message, { send, tg, handleText, notifyAssignee, fmt, submit });
   if (upd.callback_query && (chatType === 'group' || chatType === 'supergroup')) return onGroupCallback(env, upd.callback_query, { tg, notifyAssignee, fmt, send, notifyAfterAction, submit });

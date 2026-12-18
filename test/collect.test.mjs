@@ -138,3 +138,20 @@ test('Рабочие сообщения про станции и ответы н
   assert.equal(forCollect({ text: 'вот ТЗ', reply_to_message: { text: 'Мы наполняем базу знаний Service Desk' } }), true);
   assert.equal(forCollect({ document: { file_id: 'x' } }), true);
 });
+
+test('18.12: пока приём открыт, по теме задания бот берёт и из группы (тихо, подтверждение в личку); станции — нет', async () => {
+  resetSchemaFlag(); resetDirCache();
+  const { env, sent } = makeEnv();
+  await ensureSchema(env);
+  const { ask } = await import('../src/collect.mjs');
+  await env.DB.prepare("INSERT INTO users(tg_id,full_name,role,department,created_at) VALUES(60,'Алибек','manager','Продукт/IT','x')").run();
+  await env.DB.prepare("INSERT INTO tg_groups(chat_id,title,department,active,created_at) VALUES(-500,'EnerGo Express','Руководство',1,'x')").run();
+  await ask(env, { tg_id: 60, topic: 'crm-kc', text: 'пришлите процессы', days: 7 }, { send });
+  const g = (id, text) => ({ update_id: id, message: { message_id: id, from: { id: 60, first_name: 'Алибек' }, chat: { id: -500, type: 'supergroup', title: 'EnerGo Express' }, text } });
+  await handleUpdate(env, g(9501, 'не все процессы есть, которые бот просит'));
+  await handleUpdate(env, g(9502, 'По EnerGo 21 Камардин съездит'));
+  const items = (await env.DB.prepare('SELECT text FROM collect_items').all()).results;
+  assert.equal(items.length, 1); assert.match(items[0].text, /\[группа «EnerGo Express»\] не все процессы есть/);
+  assert.match(sent.filter(s => s.chat_id === 60).at(-1).text, /Сохранил из группы «EnerGo Express»/);
+  assert.equal(sent.filter(s => s.chat_id === -500).length, 0, 'в группу ничего не пишем');
+});
