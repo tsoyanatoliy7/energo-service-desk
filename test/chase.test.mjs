@@ -94,3 +94,24 @@ test('Просрочка: постановщику и руководителю �
   assert.equal((await chase(env, DAY)).review, 1);
   assert.match(to(sent, 1).at(-1).text, /ждёт вашей проверки/);
 });
+
+test('18.12: уведомление о сдаче понятное (что нужно, что сделано, срок, 2 таймера, кнопки); «Выполнена, закрыть» из комментария', async () => {
+  const { env, sent } = await setup();
+  await create(env, sent);
+  await handleUpdate(env, cb(RUSH, 't:1:take'));
+  await handleUpdate(env, msg(RUSH, 'По EG-0001 сделано: пост опубликован, ссылка t.me/x'));
+  const n = to(sent, 1).at(-1);
+  assert.match(n.text, /EG-0001 на проверке[\s\S]*Исполнитель: Рушана[\s\S]*Что нужно было:[\s\S]*Что сделано: пост опубликован, ссылка t\.me\/x[\s\S]*Срок:[\s\S]*⏱ С постановки:[\s\S]*⏱ С принятия:/);
+  assert.deepEqual(n.reply_markup.inline_keyboard.flat().map(b => b.text), ['✔️ Принять и закрыть', '↩️ Вернуть на доработку']);
+  // Вторая задача: исполнитель пишет комментарий, постановщик закрывает кнопкой.
+  await handleUpdate(env, msg(BOSS, 'Поставь Рушане проверить станцию EnerGo 5 завтра'));
+  await handleUpdate(env, cb(BOSS, 'c:' + token(to(sent, 1).at(-1))));
+  await handleUpdate(env, cb(RUSH, 't:2:take'));
+  await handleUpdate(env, msg(RUSH, 'По EG-0002 станция в норме, кабель на месте'));
+  const note = to(sent, 1).at(-1);
+  assert.ok(note.reply_markup.inline_keyboard.flat().some(b => b.callback_data === 't:2:close'), 'у постановщика есть «Выполнена, закрыть»');
+  await handleUpdate(env, cb(BOSS, 't:2:close'));
+  const t = await env.DB.prepare('SELECT * FROM tickets WHERE id=2').first();
+  assert.equal(t.status, 'closed'); assert.ok(t.done_at);
+  assert.match(to(sent, 2).at(-1).text, /Принято: EG-0002/);
+});

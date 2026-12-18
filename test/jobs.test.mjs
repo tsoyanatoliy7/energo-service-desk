@@ -54,3 +54,21 @@ test('Поручение post: только в рабочую группу, в �
   assert.ok(sent.some(s => s.chat_id === -1 && s.text === 'Объявление'));
   assert.ok(!sent.some(s => s.chat_id === -2));
 });
+
+test('Поручение close: задача закрыта тихо, время выполнения записано; «EG-16 закрыта» — это сдача, а не комментарий', async () => {
+  const { intentOf } = await import('../src/nlu.mjs');
+  resetSchemaFlag();
+  const { env, sent } = makeEnv();
+  await ensureSchema(env);
+  await env.DB.prepare("INSERT INTO users(tg_id,full_name,role,created_at) VALUES(1,'A','admin','2026-12-13T00:00:00Z')").run();
+  await env.DB.prepare("INSERT INTO tickets(id,title,description,due_at,author_id,assignee_id,status,created_at,updated_at,accepted_at) VALUES(16,'x','y','2026-12-11T13:00:00Z',1,1,'in_progress','2026-12-13T16:21:01Z','2026-12-13T17:26:00Z','2026-12-13T17:25:59Z')").run();
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS bot_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL, done_at TEXT, result TEXT)').run();
+  await env.DB.prepare("INSERT INTO bot_jobs(kind,payload,created_at) VALUES('close',?, '2026-12-18T00:00:00Z')").bind(JSON.stringify({ ticket_id: 16, actor_id: 1, done_at: '2026-12-13T17:26:32.460Z', note: 'n' })).run();
+  const n = sent.length;
+  await runJobs(env, { send: async () => ({ ok: true }), fmt: x => x });
+  const t = await env.DB.prepare('SELECT * FROM tickets WHERE id=16').first();
+  assert.equal(t.status, 'closed'); assert.equal(t.done_at, '2026-12-13T17:26:32.460Z'); assert.ok(t.closed_at);
+  assert.equal(sent.length, n, 'никому не пишем');
+  assert.equal(intentOf('EG-0016 закрыта, не нужно ее постоянно подсвечивать', {}).kind, 'ticket_done');
+  assert.equal(intentOf('Задача EG-0016 закрыта', {}).kind, 'ticket_done');
+});

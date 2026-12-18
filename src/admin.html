@@ -100,7 +100,7 @@ dialog::backdrop{background:#0008}
 const H=36e5,ST={new:'Новая',in_progress:'В работе',blocked:'Блокер',review:'На проверке',closed:'Закрыта'},COLS=['new','in_progress','blocked','review','closed'];
 const RR={admin:'Админ',director:'Видит все задачи',manager:'Руководитель отдела',employee:'Сотрудник',pending:'Ждёт подтверждения'};
 const DEPS=['Руководство','Операционный','Развитие','Финансы','Продукт/IT','Общее'];
-const ACT={new:[['take','Принял в работу']],in_progress:[['review','На проверку'],['block','Блокер']],blocked:[['unblock','Снять блокер'],['review','На проверку']],review:[['accept','Принять и закрыть'],['return','Вернуть в работу']],closed:[]};
+const ACT={new:[['take','Принял в работу'],['close','Выполнена, закрыть']],in_progress:[['review','На проверку'],['block','Блокер'],['close','Выполнена, закрыть']],blocked:[['unblock','Снять блокер'],['review','На проверку'],['close','Выполнена, закрыть']],review:[['accept','Принять и закрыть'],['return','Вернуть в работу']],closed:[]};
 let S=null,page='tasks',fs={who:'',q:''};
 const M=document.getElementById('main'),D=document.getElementById('dlg');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
@@ -129,7 +129,7 @@ function tasks(){const L=S.tasks.filter(t=>(!fs.who||t.assignee_id==fs.who)&&(!f
  document.getElementById('new').onclick=newT;document.getElementById('rl').onclick=e=>{e.preventDefault();load()};
  const q=document.getElementById('q');q.oninput=()=>{fs.q=q.value;tasks();const n=document.getElementById('q');n.focus();n.setSelectionRange(n.value.length,n.value.length)};
  document.getElementById('who').onchange=e=>{fs.who=e.target.value;tasks()}}
-const EV={created:'создал(а) задачу',take:'принял(а) в работу',review:'отправил(а) на проверку',block:'блокер',unblock:'снял(а) блокер',accept:'принял(а) и закрыл(а)',return:'вернул(а) в работу',note:'написал(а)'};
+const EV={created:'создал(а) задачу',take:'принял(а) в работу',review:'отправил(а) на проверку',block:'блокер',unblock:'снял(а) блокер',accept:'принял(а) и закрыл(а)',close:'закрыл(а) как выполненную',return:'вернул(а) в работу',note:'написал(а)'};
 async function openT(id){const d=await api('tasks/'+id);const t=d.task;
  D.innerHTML=`<div class="dh"><div><div class="note">${no(t.id)} · ${ST[t.status]}</div><h2 style="margin:2px 0 0;font-size:20px">${esc(t.title)}</h2></div><button class="btn s" id="x">Закрыть</button></div><div class="db">
  ${d.source&&d.source.source_lang!=='ru'?`<div class="orig"><b>Оригинал:</b><br>${esc(d.source.source_text)}</div>`:''}

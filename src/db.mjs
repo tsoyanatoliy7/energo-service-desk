@@ -99,6 +99,8 @@ export const ACTIONS = {
   unblock:{ from: ['blocked'], to: 'in_progress', who: 'assignee', ru: 'снял(а) блокер' },
   accept: { from: ['review'], to: 'closed', who: 'reviewer', ru: 'принял(а) и закрыл(а)' },
   return: { from: ['review'], to: 'in_progress', who: 'reviewer', ru: 'вернул(а) в работу' },
+  // 18.12 Анатолий: постановщик/руководитель закрывает выполненную задачу прямо из уведомления, без сдачи «на проверку».
+  close:  { from: ['new', 'in_progress', 'blocked'], to: 'closed', who: 'reviewer', ru: 'закрыл(а) как выполненную' },
 };
 export const canRead = (u, t) => !!u && !!t && (u.role === 'admin' || u.role === 'director' || u.tg_id === t.assignee_id || u.tg_id === t.author_id || (u.role === 'manager' && u.department === t.assignee_department));
 export const canReview = (u, t) => !!u && !!t && (u.role === 'admin' || u.role === 'director' || (u.role === 'manager' && (u.tg_id === t.author_id || u.department === t.assignee_department)));
@@ -114,8 +116,8 @@ export async function applyAction(env, user, ticketId, action, detail = '') {
   const now = iso();
   // Оптимистичная проверка: меняем только если статус не изменился с момента чтения.
   // Таймеры (16.12): принятие — первый выход из «Новая»; выполнение — сдача на проверку, возврат его сбрасывает.
-  const acc = t.accepted_at || (t.status === 'new' ? now : null);
-  const done = action === 'review' ? now : action === 'return' ? null : action === 'accept' ? (t.done_at || now) : (t.done_at || null);
+  const acc = t.accepted_at || (t.status === 'new' && action !== 'close' ? now : null);
+  const done = action === 'review' ? now : action === 'return' ? null : (action === 'accept' || action === 'close') ? (t.done_at || now) : (t.done_at || null);
   const r = await env.DB.prepare(`UPDATE tickets SET status=?, updated_at=?, closed_at=?, block_reason=?, accepted_at=?, done_at=? WHERE id=? AND status=?`)
     .bind(a.to, now, a.to === 'closed' ? now : null, action === 'block' ? (detail || 'без причины') : (a.to === 'in_progress' ? null : t.block_reason), acc, done, ticketId, t.status).run();
   if (!r.meta.changes) return { ok: false, error: 'Задачу только что изменил кто-то другой, обновите' };
