@@ -499,6 +499,23 @@ async function handleCallback(env, u, cq) {
   return ack();
 }
 
+// Участники офисной группы: Telegram не отдаёт боту список, поэтому запоминаем каждого, кто пишет (или вступает).
+async function rememberMember(env, chatId, f) {
+  if (!f || f.is_bot) return;
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS group_members (chat_id INTEGER NOT NULL, tg_id INTEGER NOT NULL, name TEXT, username TEXT, last_at TEXT NOT NULL, PRIMARY KEY(chat_id, tg_id))').run();
+  await env.DB.prepare('INSERT INTO group_members(chat_id,tg_id,name,username,last_at) VALUES(?,?,?,?,?) ON CONFLICT(chat_id,tg_id) DO UPDATE SET name=excluded.name, username=excluded.username, last_at=excluded.last_at')
+    .bind(chatId, f.id, [f.first_name, f.last_name].filter(Boolean).join(' ').slice(0, 80), f.username || null, iso()).run();
+}
+/** Название офисной группы, где человек состоит (по Telegram getChatMember), или null. */
+async function officeMember(env, tgId) {
+  const gs = (await env.DB.prepare("SELECT chat_id, title FROM tg_groups WHERE active=1 AND mode='office'").all()).results || [];
+  for (const g of gs) {
+    const r = await tg(env, 'getChatMember', { chat_id: g.chat_id, user_id: tgId }).catch(() => null);
+    if (r?.ok && ['creator', 'administrator', 'member', 'restricted'].includes(r.result?.status)) return g.title;
+  }
+  return null;
+}
+
 export async function handleUpdate(env, upd) {
   const seen = await env.DB.prepare('INSERT OR IGNORE INTO processed_updates(update_id,created_at) VALUES(?,?)').bind(upd.update_id, iso()).run();
   if (!seen.meta.changes) return; // дубль от Telegram
@@ -529,11 +546,18 @@ export async function handleUpdate(env, upd) {
     if (a && forGroupCollect(upd.message) && await env.DB.prepare('SELECT 1 FROM tg_groups WHERE chat_id=? AND active=1').bind(upd.message.chat.id).first())
       return onCollect(env, upd.message, a, { send, tg, group: upd.message.chat.title || 'группа' });
   }
+  // 18.12 «EnerGo Operational» (весь офис, Анатолий): режим office — бот молчит, запоминает участников; отвечает только на упоминание/reply.
+  if (upd.message && (chatType === 'group' || chatType === 'supergroup')) {
+    const og = await env.DB.prepare("SELECT 1 FROM tg_groups WHERE chat_id=? AND active=1 AND mode='office'").bind(upd.message.chat.id).first().catch(() => null);
+    if (og) { await rememberMember(env, upd.message.chat.id, upd.message.from).catch(() => {}); for (const nm of upd.message.new_chat_members || []) await rememberMember(env, upd.message.chat.id, nm).catch(() => {}); }
+  }
   if (upd.message && (chatType === 'group' || chatType === 'supergroup')) return onGroupMessage(env, upd.message, { send, tg, handleText, notifyAssignee, fmt, submit });
   if (upd.callback_query && (chatType === 'group' || chatType === 'supergroup')) return onGroupCallback(env, upd.callback_query, { tg, notifyAssignee, fmt, send, notifyAfterAction, submit });
   if (chatType && chatType !== 'private') return;
   let u = await getUser(env, from.id);
   if (!u) {
+    // 18.12: участник офисной группы (mode office) подключается сразу, без подтверждения админом — один шаг (Start).
+    const office = await officeMember(env, from.id).catch(() => null);
     // Есть в справочнике сайта — роль и отдел оттуда, без подтверждения; иначе по-старому (ADMIN_TELEGRAM_ID или ждать админа).
     const dr = deskRole(await dirPerson(env, from.id));
     const isAdmin = dr ? dr.role === 'admin' : await isDeskAdmin(env, from.id);
@@ -541,6 +565,14 @@ export async function handleUpdate(env, upd) {
     await env.DB.prepare('INSERT OR IGNORE INTO users(tg_id,full_name,username,role,department,created_at) VALUES(?,?,?,?,?,?)')
       .bind(from.id, (dr?.name || name).slice(0, 80), from.username || null, dr ? dr.role : isAdmin ? 'admin' : 'pending', dr ? dr.department : isAdmin ? 'Руководство' : 'Общее', iso()).run();
     u = await getUser(env, from.id);
+    if (!dr && !isAdmin && office) {
+      await env.DB.prepare("UPDATE users SET role='employee' WHERE tg_id=? AND role='pending'").bind(from.id).run();
+      u = await getUser(env, from.id);
+      const admins = (await env.DB.prepare("SELECT tg_id FROM users WHERE role='admin'").all()).results || [];
+      for (const a of admins) await send(env, a.tg_id, `👤 Подключился(ась) из группы «${esc(office)}»: ${esc(name)}${from.username ? ' @' + esc(from.username) : ''}. Доступ выдан (сотрудник).`, undefined, { kind: 'joined' });
+      await send(env, from.id, `Здравствуйте, ${esc(from.first_name || name)}! 👋 Вы подключены к EnerGo Service Desk. Сюда будут приходить ваши задачи, а ответить можно текстом или голосовым.`);
+      return;
+    }
     if (!dr && !isAdmin) {
       const admins = (await env.DB.prepare("SELECT tg_id FROM users WHERE role='admin'").all()).results || [];
       const guess = rosterMatch(name, from.username);

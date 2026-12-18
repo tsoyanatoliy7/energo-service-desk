@@ -55,3 +55,26 @@ test('Без флага work любая новая группа подключа
   assert.equal(g.mode, 'cc'); assert.equal(g.auto, 0);
   assert.equal(sent.length, before, 'ни приветствия, ни чего-либо ещё');
 });
+
+test('18.12 офисная группа (office): молчит, помнит участников; участник подключается по Start без подтверждения', async () => {
+  const { makeEnv } = await import('./fake.mjs');
+  const { ensureSchema, resetSchemaFlag } = await import('../src/db.mjs');
+  const { handleUpdate } = await import('../src/bot.mjs');
+  resetSchemaFlag();
+  const { env, sent } = makeEnv();
+  const base = env.TG_FAKE;
+  env.TG_FAKE = async (m, b) => m === 'getChatMember' ? { ok: true, result: { status: b.user_id === 77 ? 'member' : 'left' } } : base(m, b);
+  await ensureSchema(env);
+  await env.DB.prepare("INSERT INTO users(tg_id,full_name,role,department,created_at) VALUES(1,'Анатолий','admin','Руководство','x')").run();
+  await env.DB.prepare("INSERT INTO tg_groups(chat_id,title,department,active,auto,mode,created_at) VALUES(-77,'EnerGo Operational','Руководство',1,0,'office','x')").run();
+  await handleUpdate(env, { update_id: 7701, message: { message_id: 1, from: { id: 77, first_name: 'Камардин' }, chat: { id: -77, type: 'supergroup', title: 'EnerGo Operational' }, text: 'Всем привет, станция 21 в порядке' } });
+  assert.equal(sent.filter(s => s.chat_id === -77).length, 0, 'в группу ни слова');
+  assert.equal((await env.DB.prepare('SELECT name FROM group_members WHERE tg_id=77').first()).name, 'Камардин');
+  await handleUpdate(env, { update_id: 7702, message: { message_id: 2, from: { id: 77, first_name: 'Камардин' }, chat: { id: 77, type: 'private' }, text: '/start' } });
+  assert.equal((await env.DB.prepare('SELECT role FROM users WHERE tg_id=77').first()).role, 'employee');
+  assert.match(sent.filter(s => s.chat_id === 77).at(-1).text, /Вы подключены/);
+  assert.match(sent.filter(s => s.chat_id === 1).at(-1).text, /Подключился\(ась\) из группы «EnerGo Operational»: Камардин/);
+  // Не участник — по-старому, ждёт подтверждения.
+  await handleUpdate(env, { update_id: 7703, message: { message_id: 3, from: { id: 78, first_name: 'Чужой' }, chat: { id: 78, type: 'private' }, text: '/start' } });
+  assert.equal((await env.DB.prepare('SELECT role FROM users WHERE tg_id=78').first()).role, 'pending');
+});

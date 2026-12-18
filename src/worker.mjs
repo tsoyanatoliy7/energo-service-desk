@@ -9,7 +9,7 @@ import { runJobs } from './jobs.mjs';
 import { startLogin, pollLogin, logout, siteLogin } from './tglogin.mjs';
 import ADMIN_HTML from './admin.html';
 
-export const VERSION = 'v10.20';
+export const VERSION = 'v10.21';
 export { PayBridge } from './bridge-entry.mjs'; // бот оплат → Service Desk (Service Binding, 11.12)
 
 export async function webhookSecret(env) {
