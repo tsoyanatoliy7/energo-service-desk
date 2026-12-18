@@ -30,13 +30,20 @@ test('Поручение ask: запрос по почте → личка; от�
   const it = await env.DB.prepare("SELECT * FROM collect_items WHERE kind='document'").first();
   assert.equal(it.stored, `kbin:crm-kc:${it.id}`); assert.ok(env.SITE_DATA.m.get(it.stored));
   assert.match(sent.at(-1).text, /«ТЗ CRM.pdf»/);
+  // 18.12: голосовое — распознаётся в текст, текст в базе и в KV сайта.
+  env.AI = { run: async () => ({}) }; env.STT_FAKE = async () => 'Процесс возврата: оператор проверяет сессию в CRM и оформляет возврат';
+  await handleUpdate(env, { update_id: 9010, message: { message_id: 9010, from: { id: 60, first_name: 'Алибек' }, chat: { id: 60, type: 'private' }, voice: { file_id: 'V1', duration: 40, mime_type: 'audio/ogg', file_size: 3 } } });
+  const v = await env.DB.prepare("SELECT * FROM collect_items WHERE kind='voice'").first();
+  assert.match(v.text, /Процесс возврата/); assert.match(env.SITE_DATA.m.get(`kbin:crm-kc:${v.id}:text`), /оформляет возврат/);
+  assert.match(sent.at(-1).text, /Сохранил голосовое\.\n🎤 Распознал: «Процесс возврата/);
+  delete env.AI; delete env.STT_FAKE;
   // альбом: один ответ
   const before = sent.length;
   for (const id of [9002, 9003]) await handleUpdate(env, { update_id: id, message: { message_id: id, media_group_id: 'G', from: { id: 60 }, chat: { id: 60, type: 'private' }, photo: [{ file_id: 'p' + id, file_size: 3 }] } });
   assert.equal(sent.filter((s, i) => i >= before && s.method === 'sendMessage').length, 1);
 
   await handleUpdate(env, msg({ id: 60, name: 'Алибек' }, 'всё'));
-  assert.match(sent.at(-1).text, /Спасибо! Получил 4/);
+  assert.match(sent.at(-1).text, /Спасибо! Получил 5/);
   assert.ok((await env.DB.prepare('SELECT closed_at FROM collect_asks WHERE tg_id=60').first()).closed_at);
 });
 

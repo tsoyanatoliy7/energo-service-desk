@@ -133,8 +133,25 @@ async function storeFile(env, f, key, tgCall) {
   if (!g?.ok || !g.result?.file_path) return null;
   const res = env.TG_FILE_FAKE ? await env.TG_FILE_FAKE(g.result.file_path) : await fetch(`https://api.telegram.org/file/bot${env.BOT_TOKEN}/${g.result.file_path}`);
   if (!res?.ok) return null;
-  await env.SITE_DATA.put(key, await res.arrayBuffer(), { metadata: { name: String(f.file_name || '').slice(0, 120), mime: f.mime_type || '' } });
+  const buf = await res.arrayBuffer();
+  await env.SITE_DATA.put(key, buf, { metadata: { name: String(f.file_name || '').slice(0, 120), mime: f.mime_type || '' } });
+  f._buf = buf;
   return key;
+}
+
+/** Голосовое → текст (18.12 Анатолий: «процессы можно наговорить голосовыми, бот примет»). Workers AI Whisper. */
+export async function transcribe(env, buf) {
+  if (!env.AI || !buf) return '';
+  if (env.STT_FAKE) return env.STT_FAKE(buf);
+  const b64 = () => { const u = new Uint8Array(buf); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000)); return btoa(s); };
+  try {
+    const r = await env.AI.run('@cf/openai/whisper-large-v3-turbo', { audio: b64() });
+    if (/[a-zа-яёўқғҳ]{2}/i.test(r?.text || '')) return r.text.trim();
+  } catch (e) { console.error('stt turbo', e?.message || e); }
+  try {
+    const r = await env.AI.run('@cf/openai/whisper', { audio: [...new Uint8Array(buf)] });
+    return /[a-zа-яёўқғҳ]{2}/i.test(r?.text || '') ? String(r.text).trim() : '';
+  } catch (e) { console.error('stt', e?.message || e); return ''; }
 }
 
 /** Задача Service Desk, привязанная к приёму (jobs.mjs kind 'ticket' collect:true): ответ → «В работе», «всё» → «На проверке». */
@@ -162,7 +179,7 @@ export async function onCollect(env, m, a, { send, tg }) {
     .bind(a.tg_id, a.topic, m.message_id || null, f ? f.kind : 'text', text || null, f?.file_id || null, f?.file_name || null, f?.mime_type || null, f?.file_size || null, m.media_group_id || null, iso()).run();
   const id = ins.meta.last_row_id;
   await linkedTicket(env, a.tg_id, 'in_progress');
-  let note = '';
+  let note = '', heard = '';
   // Текст тоже в KV сайта: Claude читает материалы без доступа к D1.
   if (!f && text && env.SITE_DATA) {
     await env.SITE_DATA.put(`kbin:${a.topic}:${id}`, text, { metadata: { name: `text-${id}.txt`, mime: 'text/plain' } }).catch(() => {});
@@ -172,12 +189,22 @@ export async function onCollect(env, m, a, { send, tg }) {
     const key = await storeFile(env, f, `kbin:${a.topic}:${id}`, tg).catch(() => null);
     if (key) await env.DB.prepare('UPDATE collect_items SET stored=? WHERE id=?').bind(key, id).run();
     else note = (f.file_size || 0) > MAX_FILE ? '\n⚠️ Файл больше 20 МБ, бот его скачать не может. Положите его, пожалуйста, на Google Диск и пришлите ссылку.' : '';
+    // Голос и видеокружок — сразу в текст: текст в collect_items.text и в KV сайта рядом с файлом.
+    if (key && ['voice', 'audio', 'video_note'].includes(f.kind)) {
+      const said = await transcribe(env, f._buf);
+      if (said) {
+        await env.DB.prepare('UPDATE collect_items SET text=? WHERE id=?').bind(((text ? text + '\n' : '') + '🎤 ' + said).slice(0, 20000), id).run();
+        if (env.SITE_DATA) await env.SITE_DATA.put(`kbin:${a.topic}:${id}:text`, said, { metadata: { name: `voice-${id}.txt`, mime: 'text/plain' } }).catch(() => {});
+        heard = said;
+      } else note = '\n🎤 Голосовое сохранил, но распознать сейчас не получилось. Мы расшифруем его сами.';
+    }
   }
   // Альбом приходит пачкой сообщений — отвечаем один раз.
   if (m.media_group_id) {
     const prev = await env.DB.prepare('SELECT COUNT(*) n FROM collect_items WHERE group_id=? AND id<?').bind(m.media_group_id, id).first();
     if (prev?.n && !note) return true;
   }
-  await send(env, m.chat.id, `📥 Сохранил${f?.file_name ? ` «${esc(f.file_name)}»` : ''}. Можно присылать ещё. Когда всё, напишите «всё».${note}`);
+  const said = heard ? `\n🎤 Распознал: «${esc(heard.length > 400 ? heard.slice(0, 400) + '…' : heard)}»` : '';
+  await send(env, m.chat.id, `📥 Сохранил${f?.file_name ? ` «${esc(f.file_name)}»` : heard ? ' голосовое' : ''}.${said}\nМожно присылать ещё, в том числе голосовыми. Когда всё, напишите «всё».${note}`);
   return true;
 }
