@@ -13,7 +13,7 @@ import { rosterMatch } from './team.mjs';
 import { confirmLogin } from './tglogin.mjs';
 import { activeAsk, onCollect, forCollect } from './collect.mjs';
 import { canSet, SETTER_DENY, DUE_CHOICES, dueChoice, routeFor, canAssign, viaHead } from './rules.mjs';
-import { submitWork, onReviewCallback, REASON_RE, saveLateReason, passTo } from './review.mjs';
+import { submitWork, onReviewCallback, REASON_RE, saveLateReason, passTo, canRedirect } from './review.mjs';
 // Логика Telegram-бота: доступ, черновики с одноразовым токеном, действия по задачам, вопросы.
 import { iso, ticketNo, STATUS_RU, getUser, activeUsers, getTicket, createTicket, applyAction, canRead, canReview, addEvent } from './db.mjs';
 import { detectLang, findPeople, findStation, parseDue, parsePriority, makeTitle, intentOf, TZ_OFFSET_H } from './nlu.mjs';
@@ -61,11 +61,11 @@ export function ticketText(t) {
   const od = t.status !== 'closed' && t.status !== 'review' && new Date(t.due_at).getTime() < Date.now();
   return `🎫 <b>${ticketNo(t.id)}</b> · ${esc(t.title)}\nСтатус: ${STATUS_RU[t.status]}${od ? ' · ⚠️ просрочено' : ''}\nПриоритет: ${t.priority}\nИсполнитель: ${esc(t.assignee_name)} (${esc(t.assignee_department)})\nСрок: ${fmt(t.due_at)}${timersText(t)}${t.station ? `\nСтанция: ${esc(t.station)}` : ''}${t.block_reason && t.status === 'blocked' ? `\nБлокер: ${esc(t.block_reason)}` : ''}\nПостановщик: ${esc(t.author_name)}\n\nЧто нужно сделать: ${esc(t.description)}`;
 }
-const EV_RU = { ai_review: 'Бот проверил результат', handoff: 'Передана дальше', ai_fix: 'Дорабатывает по замечаниям бота', ai_declined: 'Сдал(а) без учёта замечаний бота', late_reason: 'Причина просрочки', created: 'Поставлена', take: 'Принял(а) в работу', block: 'Блокер', unblock: 'Снят блокер', review: 'Сдал(а) на проверку', accept: 'Принята, закрыта', close: 'Закрыта как выполненная', return: 'Возвращена в работу' };
+const EV_RU = { ai_review: 'Бот проверил результат', handoff: '↪️ Перенаправлена', ai_fix: 'Дорабатывает по замечаниям бота', ai_declined: 'Сдал(а) без учёта замечаний бота', late_reason: 'Причина просрочки', created: 'Поставлена', take: 'Принял(а) в работу', block: 'Блокер', unblock: 'Снят блокер', review: 'Сдал(а) на проверку', accept: 'Принята, закрыта', close: 'Закрыта как выполненная', return: 'Возвращена в работу' };
 // История задачи: кто и когда поставил, взял, сдал, закрыл.
 export async function historyText(env, id) {
-  const ev = (await env.DB.prepare('SELECT event_type, created_at FROM events WHERE ticket_id=? ORDER BY id').bind(id).all()).results || [];
-  const rows = ev.filter(e => EV_RU[e.event_type]).map(e => `${fmt(e.created_at)} · ${EV_RU[e.event_type]}`);
+  const ev = (await env.DB.prepare('SELECT event_type, detail, created_at FROM events WHERE ticket_id=? ORDER BY id').bind(id).all()).results || [];
+  const rows = ev.filter(e => EV_RU[e.event_type]).map(e => `${fmt(e.created_at)} · ${EV_RU[e.event_type]}${e.event_type === 'handoff' && e.detail ? ': ' + esc(String(e.detail).split(':')[0].slice(0, 120)) : ''}`);
   return rows.length ? '\n\n🕒 История:\n' + rows.join('\n') : '';
 }
 export async function partsText(env, t) {
@@ -75,6 +75,15 @@ export async function partsText(env, t) {
   return p.length > 1 ? `\n\n👥 Общая задача ${ticketNo(t.parent_id)}:\n` + p.map(x => `${ticketNo(x.id)} · ${esc(x.full_name)}: ${RU[x.status] || x.status}`).join('\n') : '';
 }
 export async function cardText(env, t) { return ticketText(t) + await partsText(env, t) + await historyText(env, t.id); }
+async function redirectMenuText(env, t) {
+  return `↪️ Кому перенаправить ${ticketNo(t.id)} · ${esc(t.title)}?\nСейчас: ${esc(t.assignee_name)}\n\nНет нужного человека в списке? Значит, он ещё не подключён: попросите его нажать Start в @${esc(env.BOT_USERNAME || 'EnerGosdbot')}.`;
+}
+async function redirectMenu(env, u, t) {
+  const ppl = (await visibleUsers(env, u.tg_id)).filter(p => p.tg_id !== t.assignee_id)
+    .sort((a, b) => (b.department === t.assignee_department) - (a.department === t.assignee_department) || a.full_name.localeCompare(b.full_name, 'ru')).slice(0, 16);
+  const rows = []; for (let i = 0; i < ppl.length; i += 2) rows.push(ppl.slice(i, i + 2).map(p => [`👤 ${p.full_name}`, `ho:${t.id}:${p.tg_id}`]));
+  return kb(rows);
+}
 export const reviewButtons = t => kb([[['✔️ Принять и закрыть', `t:${t.id}:accept`], ['↩️ Вернуть на доработку', `t:${t.id}:return`]]]);
 // Что исполнитель сдал: текст последней сдачи, иначе последнее сообщение исполнителя по задаче.
 export async function lastResult(env, t) {
@@ -104,7 +113,10 @@ function ticketButtons(u, t) {
   if (['in_progress', 'blocked'].includes(t.status) && (mine || boss)) b.push(['✅ На проверку', `t:${t.id}:review`]);
   if (t.status === 'blocked' && (mine || boss)) b.push(['↩️ Снять блокер', `t:${t.id}:unblock`]);
   if (t.status === 'review' && boss) { b.push(['✔️ Принять и закрыть', `t:${t.id}:accept`]); b.push(['↩️ Вернуть', `t:${t.id}:return`]); }
-  if (['new', 'in_progress', 'blocked'].includes(t.status) && boss && !mine) return kb([b, [['✔️ Выполнена, закрыть', `t:${t.id}:close`]]]);
+  const rows = [b];
+  if (['new', 'in_progress', 'blocked'].includes(t.status) && boss && !mine) rows.push([['✔️ Выполнена, закрыть', `t:${t.id}:close`]]);
+  if (['new', 'in_progress', 'blocked'].includes(t.status) && canRedirect(u, t)) rows.push([['↪️ Перенаправить', `rd:${t.id}`]]);
+  if (rows.length > 1) return kb(rows.filter(r => r.length));
   return b.length ? kb([b]) : undefined;
 }
 
@@ -188,7 +200,7 @@ export async function notifyAssignee(env, t, actorId, prefix = '🆕 Вам за
     const hint = String(t.description || '').match(/Предложено передать: (.+)$/m)?.[1];
     const team = ((await env.DB.prepare("SELECT tg_id, full_name FROM users WHERE department=? AND tg_id<>? AND role IN ('employee','manager') ORDER BY full_name").bind(a.department, a.tg_id).all()).results || [])
       .sort((x, y) => (y.full_name === hint) - (x.full_name === hint)).slice(0, 6);
-    rows = [[['▶️ Возьму сам', `t:${t.id}:take`]], ...team.map(x => [[`👤 Передать: ${x.full_name}`, `ho:${t.id}:${x.tg_id}`]])];
+    rows = [[['▶️ Возьму сам', `t:${t.id}:take`]], ...team.map(x => [[`👤 Передать: ${x.full_name}`, `ho:${t.id}:${x.tg_id}`]]), [['↪️ Перенаправить другому', `rd:${t.id}`]]];
   }
   const r = await send(env, t.assignee_id, prefix + '\n\n' + ticketText(t), kb(rows), { ticket_id: t.id, kind: 'assigned' });
   if (!r?.ok && warn) await send(env, t.author_id, `⚠️ ${ticketNo(t.id)} не доставлена: ${esc(t.assignee_name)} ещё не открыл(а) бота @${esc(env.BOT_USERNAME || '')}. Попросите нажать Start: задача придёт автоматически.`, undefined, { ticket_id: t.id, kind: 'undelivered' });
@@ -281,6 +293,14 @@ async function handleText(env, u, chatId, text, opts = {}) {
     const t = await getTicket(env, it.id);
     if (!t || !canRead(u, t)) return send(env, chatId, `Задача ${ticketNo(it.id)} не найдена или недоступна.`);
     if (it.kind === 'ticket_show') return send(env, chatId, await cardText(env, t), ticketButtons(u, t));
+    if (it.kind === 'ticket_redirect') {
+      if (!canRedirect(u, t)) return send(env, chatId, `Перенаправить ${ticketNo(t.id)} может постановщик (${esc(t.author_name)}) или руководитель.`);
+      const hits = findPeople(text.replace(/\beg[-\s]?\d+\b/i, ''), users).filter(h => h.user.tg_id !== u.tg_id || h.user.tg_id !== t.assignee_id);
+      const who = hits.find(h => h.user.tg_id !== t.assignee_id)?.user;
+      if (!who) return send(env, chatId, (/[А-ЯЁA-Z][а-яёa-z]{2,}/.test(text.replace(/^по\s+eg-?\d+/i, '').replace(/перенаправ\S*|переда\S*|переназнач\S*/i, '')) ? 'Не нашёл этого человека среди подключённых к боту: пусть нажмёт Start в @' + esc(env.BOT_USERNAME || 'EnerGosdbot') + '. ' : '') + await redirectMenuText(env, t), await redirectMenu(env, u, t));
+      const r = await passTo(env, u, t.id, who.tg_id, deps());
+      return send(env, chatId, r.text);
+    }
     // Закрыть словами (18.12): постановщик/руководитель — «Закрой», «Принимаю», «Выполнена»; исполнитель — это сдача.
     const boss = canReview(u, t) && u.tg_id !== t.assignee_id;
     if (it.kind === 'ticket_close' || (it.kind === 'ticket_done' && boss)) {
@@ -400,11 +420,18 @@ async function handleCallback(env, u, cq) {
     const r = await send(env, d.assignee_id, `📩 Запрос от ${esc(u.full_name)} (не задача, без срока):\n${esc(d.source_text || d.title)}`, undefined, { kind: 'request' });
     return send(env, chatId, r?.ok ? `Отправил запрос: ${esc(a?.full_name || '')}.` : `Не доставил: ${esc(a?.full_name || '')} ещё не открыл(а) бота.`);
   }
+  m = data.match(/^rd:(\d+)$/);
+  if (m) {
+    const t = await getTicket(env, +m[1]);
+    if (!t || !canRedirect(u, t)) return ack('Перенаправить может руководитель или постановщик');
+    await ack();
+    return send(env, chatId, await redirectMenuText(env, t), await redirectMenu(env, u, t));
+  }
   m = data.match(/^ho:(\d+):(\d+)$/);
   if (m) {
     const r = await passTo(env, u, +m[1], +m[2], deps());
     if (!r.ok) return ack(r.text);
-    await dropButtons(); await ack('Передано');
+    await dropButtons(); await ack('Перенаправлено');
     return send(env, chatId, r.text);
   }
   m = data.match(/^rv:(\d+):(fix|asis)$/);

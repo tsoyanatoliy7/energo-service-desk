@@ -117,8 +117,8 @@ test('Станция не работает: Алибек → комментар�
   await handleUpdate(env, cb(OZ, btn(oz, 'ho:')));
   t = await env.DB.prepare('SELECT * FROM tickets WHERE id=1').first();
   assert.equal(t.assignee_id, 8);
-  assert.match(to(sent, 8).at(-1).text, /Вам задача от Озод/);
-  assert.match(to(sent, 1).at(-1).text, /передана: Тимран/);
+  assert.match(to(sent, 8).at(-1).text, /Вам перенаправлена задача от Озод/);
+  assert.match(to(sent, 1).at(-1).text, /перенаправлена: Озод → Тимран/);
 });
 
 test('Группа с автозадачами (Express): новости только о задачах владельца, отчёт туда не идёт', async () => {
