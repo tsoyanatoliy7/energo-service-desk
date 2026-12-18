@@ -15,7 +15,7 @@ import { activeAsk, onCollect, forCollect } from './collect.mjs';
 import { canSet, SETTER_DENY, DUE_CHOICES, dueChoice, routeFor, canAssign, viaHead } from './rules.mjs';
 import { submitWork, onReviewCallback, REASON_RE, saveLateReason, passTo } from './review.mjs';
 // Логика Telegram-бота: доступ, черновики с одноразовым токеном, действия по задачам, вопросы.
-import { iso, ticketNo, STATUS_RU, getUser, activeUsers, getTicket, createTicket, applyAction, canRead, addEvent } from './db.mjs';
+import { iso, ticketNo, STATUS_RU, getUser, activeUsers, getTicket, createTicket, applyAction, canRead, canReview, addEvent } from './db.mjs';
 import { detectLang, findPeople, findStation, parseDue, parsePriority, makeTitle, intentOf, TZ_OFFSET_H } from './nlu.mjs';
 
 const SESSION_TTL_MS = 30 * 60e3;
@@ -250,8 +250,15 @@ async function handleText(env, u, chatId, text, opts = {}) {
   }
   if (it.kind === 'help') return send(env, chatId, helpText(u));
   if (it.kind === 'my_tasks') {
-    const r = (await env.DB.prepare(`SELECT t.* FROM tickets t WHERE t.assignee_id=? AND t.status!='closed' ORDER BY t.due_at`).bind(u.tg_id).all()).results || [];
-    return send(env, chatId, r.length ? '📋 Ваши задачи:\n' + r.map(t => `${ticketNo(t.id)} · ${esc(t.title)} · ${STATUS_RU[t.status]} · до ${fmt(t.due_at)}`).join('\n') : 'Открытых задач нет 👍');
+    // 18.12 Анатолий: /tasks у постановщика пустой — показываем и «мне поручено», и «я поставил».
+    const q = w => env.DB.prepare(`SELECT t.*, a.full_name AS assignee_name FROM tickets t JOIN users a ON a.tg_id=t.assignee_id WHERE ${w} AND t.status!='closed' ORDER BY t.status='review' DESC, t.due_at`).bind(u.tg_id).all().then(x => x.results || []);
+    const mine = await q('t.assignee_id=?'), set = (await q('t.author_id=?')).filter(t => t.assignee_id !== u.tg_id);
+    const line = (t, who) => `${t.status === 'review' ? '📨' : t.status !== 'review' && new Date(t.due_at).getTime() < Date.now() ? '⚠️' : '•'} ${ticketNo(t.id)} · ${esc(t.title)}${who ? ` · ${esc(t.assignee_name)}` : ''} · ${STATUS_RU[t.status]} · до ${fmt(t.due_at)} · ⏱ ${dur(timers(t)?.total)}`;
+    const parts = [];
+    if (mine.length) parts.push(`📋 Мне поручено (${mine.length}):\n` + mine.map(t => line(t)).join('\n'));
+    if (set.length) parts.push(`📤 Я поставил(а) (${set.length}):\n` + set.slice(0, 40).map(t => line(t, true)).join('\n') + (set.length > 40 ? `\n… и ещё ${set.length - 40}` : ''));
+    const rv = set.filter(t => t.status === 'review').length;
+    return send(env, chatId, parts.length ? parts.join('\n\n') + (rv ? `\n\n📨 Ждут вашей проверки: ${rv}. Напишите «Что по EG-…», чтобы открыть, или «Закрой EG-…».` : '') : 'Открытых задач нет 👍');
   }
   if (it.kind === 'overdue') {
     const r = await overdueList(env, u);
@@ -273,7 +280,19 @@ async function handleText(env, u, chatId, text, opts = {}) {
   if (it.kind.startsWith('ticket_')) {
     const t = await getTicket(env, it.id);
     if (!t || !canRead(u, t)) return send(env, chatId, `Задача ${ticketNo(it.id)} не найдена или недоступна.`);
-    if (it.kind === 'ticket_show') return send(env, chatId, ticketText(t), ticketButtons(u, t));
+    if (it.kind === 'ticket_show') return send(env, chatId, await cardText(env, t), ticketButtons(u, t));
+    // Закрыть словами (18.12): постановщик/руководитель — «Закрой», «Принимаю», «Выполнена»; исполнитель — это сдача.
+    const boss = canReview(u, t) && u.tg_id !== t.assignee_id;
+    if (it.kind === 'ticket_close' || (it.kind === 'ticket_done' && boss)) {
+      if (t.status === 'closed') return send(env, chatId, `${ticketNo(t.id)} уже закрыта.\n\n` + await cardText(env, t));
+      if (boss) {
+        const r = await applyAction(env, u, t.id, t.status === 'review' ? 'accept' : 'close', 'словами: ' + text.slice(0, 200));
+        if (!r.ok) return send(env, chatId, r.error);
+        await notifyAfterAction(env, r.ticket, u, t.status === 'review' ? 'accept' : 'close');
+        return send(env, chatId, `✔️ ${ticketNo(t.id)} закрыта.\n\n` + await cardText(env, r.ticket));
+      }
+      if (u.tg_id !== t.assignee_id) return send(env, chatId, `Закрыть ${ticketNo(t.id)} может постановщик (${esc(t.author_name)}) или руководитель.`);
+    }
     if (it.kind === 'ticket_note') {
       await addEvent(env, t.id, u.tg_id, 'note', text);
       // Комментарий по задаче — второй стороне (постановщик ↔ исполнитель), а не новая задача.

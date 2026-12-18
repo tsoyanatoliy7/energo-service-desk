@@ -115,3 +115,24 @@ test('18.12: уведомление о сдаче понятное (что ну�
   assert.equal(t.status, 'closed'); assert.ok(t.done_at);
   assert.match(to(sent, 2).at(-1).text, /Принято: EG-0002/);
 });
+
+test('18.12 скрин Анатолия: /tasks у постановщика, «Что по задаче eg 2», reply «Закрой эту задачу»', async () => {
+  const { env, sent } = await setup();
+  await create(env, sent);
+  await handleUpdate(env, msg(BOSS, 'Поставь Рушане проверить станцию EnerGo 5 завтра'));
+  await handleUpdate(env, cb(BOSS, 'c:' + token(to(sent, 1).at(-1))));
+  await handleUpdate(env, cb(RUSH, 't:2:take'));
+  await handleUpdate(env, msg(BOSS, '/tasks'));
+  assert.match(to(sent, 1).at(-1).text, /Я поставил\(а\) \(2\):[\s\S]*EG-0001[\s\S]*EG-0002 · Проверить станцию[\s\S]*Рушана · В работе/);
+  await handleUpdate(env, msg(BOSS, 'Что по задаче eg 2'));
+  const show = to(sent, 1).at(-1);
+  assert.match(show.text, /EG-0002[\s\S]*Статус: В работе[\s\S]*⏱ С постановки[\s\S]*История/);
+  assert.doesNotMatch(show.text, /Записал/);
+  await handleUpdate(env, { update_id: 99101, message: { message_id: 50, from: { id: 1, first_name: 'Виктор' }, chat: { id: 1, type: 'private' }, text: 'Закрой эту задачу', reply_to_message: { message_id: 49, text: 'Записал в EG-0002.' } } });
+  assert.match(to(sent, 1).at(-1).text, /✔️ EG-0002 закрыта/);
+  assert.equal((await env.DB.prepare('SELECT status FROM tickets WHERE id=2').first()).status, 'closed');
+  assert.match(to(sent, 2).at(-1).text, /Принято: EG-0002/);
+  // Исполнитель «закрой» — это сдача, а не закрытие.
+  await handleUpdate(env, msg(RUSH, 'По EG-0001 сделано, закрой пожалуйста: пост опубликован'));
+  assert.notEqual((await env.DB.prepare('SELECT status FROM tickets WHERE id=1').first()).status, 'closed');
+});
