@@ -64,8 +64,8 @@ test('Разовое поручение из кода ставится один 
   for (let i = 0; i < 6; i++) await runJobs(env, { send, fmt });
   assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM bot_jobs WHERE kind='ask'").first()).n, SEED_JOBS.filter(j => j.kind === 'ask').length);
   const toA = sent.filter(s => s.chat_id === 60 && s.method === 'sendMessage');
-  assert.equal(toA.length, 2, 'запрос 12.12 и напоминание 16.12, без повторов');
-  assert.match(toA[0].text, /OCPI/); assert.match(toA[1].text, /Напоминаю/);
+  assert.equal(toA.length, 3, 'запрос 12.12, напоминание 16.12 и про голосовые 18.12, без повторов');
+  assert.match(toA[0].text, /OCPI/); assert.match(toA[1].text, /Напоминаю/); assert.match(toA[2].text, /голосовыми/);
 });
 
 test('Без Telegram на сайте: находит по имени в боте, двусмысленность — ошибка', async () => {
