@@ -6,6 +6,7 @@
 import { ensureSchema, iso, ticketNo, createTicket, getTicket } from './db.mjs';
 import { ensureMember } from './autotask.mjs';
 import { ask } from './collect.mjs';
+import { sendNetworkDigest } from './netdigest.mjs';
 
 export const JOBS_SCHEMA = `CREATE TABLE IF NOT EXISTS bot_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL, done_at TEXT, result TEXT)`;
 const esc = s => String(s ?? '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
@@ -46,13 +47,16 @@ export async function runJobs(env, { send, fmt }) {
   await ensureSchema(env);
   await env.DB.prepare(JOBS_SCHEMA).run();
   await seedJobs(env);
-  const jobs = (await env.DB.prepare('SELECT * FROM bot_jobs WHERE done_at IS NULL ORDER BY id LIMIT 3').all()).results || [];
+  const jobs = (await env.DB.prepare('SELECT * FROM bot_jobs WHERE done_at IS NULL ORDER BY id LIMIT 10').all()).results || [];
   for (const j of jobs) {
+    // not_before (ISO): поручение ждёт своего времени (напр. разовая сводка сети в 09:30).
+    const nb = (() => { try { return JSON.parse(j.payload).not_before; } catch { return null; } })();
+    if (nb && Date.now() < Date.parse(nb)) continue;
     // Сначала помечаем, чтобы параллельный запрос не выполнил второй раз.
     const lock = await env.DB.prepare('UPDATE bot_jobs SET done_at=? WHERE id=? AND done_at IS NULL').bind(iso(), j.id).run();
     if (!lock.meta.changes) continue;
     let result;
-    try { result = j.kind === 'remind' ? await remind(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'cleanup' ? await cleanup(env, JSON.parse(j.payload)) : j.kind === 'task' ? await task(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'ask' ? await ask(env, JSON.parse(j.payload), { send }) : j.kind === 'ticket' ? await ticketFor(env, JSON.parse(j.payload)) : j.kind === 'post' ? await post(env, JSON.parse(j.payload), { send }) : { error: 'unknown kind' }; }
+    try { result = j.kind === 'remind' ? await remind(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'cleanup' ? await cleanup(env, JSON.parse(j.payload)) : j.kind === 'task' ? await task(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'ask' ? await ask(env, JSON.parse(j.payload), { send }) : j.kind === 'ticket' ? await ticketFor(env, JSON.parse(j.payload)) : j.kind === 'post' ? await post(env, JSON.parse(j.payload), { send }) : j.kind === 'netdigest' ? await sendNetworkDigest(env, { send }, Date.now(), env.NET_DIGEST_CHAT) : { error: 'unknown kind' }; }
     catch (e) { result = { error: String(e?.message || e).slice(0, 200) }; }
     await env.DB.prepare('UPDATE bot_jobs SET result=? WHERE id=?').bind(JSON.stringify(result).slice(0, 2000), j.id).run();
     // Итог запроса материалов виден и без доступа к D1: KV сайта desk:jobres:<id> (30 дней).

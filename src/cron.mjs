@@ -7,6 +7,8 @@ import { syncDir } from './teamdir.mjs';
 import { escalators, isOwner } from './review.mjs';
 import { sweepGroups } from './autotask.mjs';
 import { morningDigest } from './tech.mjs';
+import { sendNetworkDigest } from './netdigest.mjs';
+import { runJobs } from './jobs.mjs';
 import { timers, dur } from './timers.mjs';
 
 const H = 3600e3;
@@ -132,7 +134,12 @@ export async function personal(env, now = Date.now()) {
 
 export async function scheduled(event, env) {
   if (event.cron === '0 13 * * *') return morningDigest(env, { send }, false, Date.now(), true); // вечерняя сводка Energo-Tech 18:00 (16.12)
-  if (event.cron === '0 4 * * *') return reports(env, false);
+  if (event.cron === '0 4 * * *') {
+    // Сводка состояния сети — только в группу EnerGo Express (NET_DIGEST_CHAT), решение Анатолия 18.12.
+    await sendNetworkDigest(env, { send }).catch(e => console.error('net digest', e?.stack || e));
+    return reports(env, false);
+  }
   if (event.cron === '10 4 * * MON' || event.cron === '10 4 * * 1') return reports(env, true);
+  await runJobs(env, { send, fmt }).catch(e => console.error('jobs', e?.stack || e)); // поручения со временем (not_before) — и без входящих запросов
   return hourly(env);
 }
