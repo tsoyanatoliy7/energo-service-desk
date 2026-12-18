@@ -135,7 +135,7 @@ export function intentOf(text, ctx = {}) {
   if (eg) {
     const id = +eg[1];
     if (/жд[её]м|блок|останов|не можем|kutyapmiz|to'xta|тўхта/.test(s)) return { kind: 'ticket_block', id };
-    if (/готов|сделал|сделано|выполн|прошл|заверш|провер(ил|ила|ено|ил[аи]?)(?![а-яё])|bajarildi|tayyor|тайёр|бажарилди/.test(s)) return { kind: 'ticket_done', id };
+    if (/готов|сделал|сделано|выполн|прошл|заверш|закры(л|ла|ли|та|то)(?![а-яё])|yopildi|ёпилди|провер(ил|ила|ено|ил[аи]?)(?![а-яё])|bajarildi|tayyor|тайёр|бажарилди/.test(s)) return { kind: 'ticket_done', id };
     if (/^(покажи|что с|статус)/.test(s) || s.replace(/\beg[-\s]?\d+\b/, '').trim().length < 3) return { kind: 'ticket_show', id };
     return { kind: 'ticket_note', id };
   }

@@ -33,6 +33,9 @@ export const SEED_JOBS = [
   { tag: 'ticket-sukhrob-theory-1412', kind: 'ticket', payload: { tg_id: 53569783, name: 'Сухроб', username: 'suhrobgulamjanov', author_id: 465302552, priority: 'P2', due_at: '2026-12-18T13:00:00.000Z',
     title: 'Изучить презентацию «Цифровые системы EnerGo» и предложить, что добавить и как',
     description: 'Презентация отправлена ботом в личку 14.12 (согласовал Анатолий). Изучить, что уже работает (сайт, боты, ИИ, источники данных, планы), и предложить, что добавить и как, особенно для маркетинга. Ответ — боту в личку.' } },
+  // 18.12.2026, Анатолий: EG-0016 (Алибек, «Проверить загрузку продаж») выполнена — закрыть, напоминания снять.
+  // Выполнение — 13.12, когда Алибек ответил «11.12 выгрузка была». Без сообщений людям.
+  { tag: 'close-eg16-1812', kind: 'close', payload: { ticket_id: 16, actor_id: 465302552, done_at: '2026-12-13T17:26:32.460Z', note: 'Закрыта по подтверждению Анатолия 18.12: выгрузка за 11.12 была. Ежедневную проверку продаж в 9:00 делает сайт.' } },
 ];
 async function seedJobs(env) {
   if (!env.PAY_CHAT_ID) return; // только боевой бот (переменная есть лишь в production)
@@ -52,7 +55,7 @@ export async function runJobs(env, { send, fmt }) {
     const lock = await env.DB.prepare('UPDATE bot_jobs SET done_at=? WHERE id=? AND done_at IS NULL').bind(iso(), j.id).run();
     if (!lock.meta.changes) continue;
     let result;
-    try { result = j.kind === 'remind' ? await remind(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'cleanup' ? await cleanup(env, JSON.parse(j.payload)) : j.kind === 'task' ? await task(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'ask' ? await ask(env, JSON.parse(j.payload), { send }) : j.kind === 'ticket' ? await ticketFor(env, JSON.parse(j.payload)) : j.kind === 'post' ? await post(env, JSON.parse(j.payload), { send }) : { error: 'unknown kind' }; }
+    try { result = j.kind === 'remind' ? await remind(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'cleanup' ? await cleanup(env, JSON.parse(j.payload)) : j.kind === 'task' ? await task(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'ask' ? await ask(env, JSON.parse(j.payload), { send }) : j.kind === 'ticket' ? await ticketFor(env, JSON.parse(j.payload)) : j.kind === 'post' ? await post(env, JSON.parse(j.payload), { send }) : j.kind === 'close' ? await closeTicket(env, JSON.parse(j.payload)) : { error: 'unknown kind' }; }
     catch (e) { result = { error: String(e?.message || e).slice(0, 200) }; }
     await env.DB.prepare('UPDATE bot_jobs SET result=? WHERE id=?').bind(JSON.stringify(result).slice(0, 2000), j.id).run();
     // Итог запроса материалов виден и без доступа к D1: KV сайта desk:jobres:<id> (30 дней).
@@ -99,6 +102,15 @@ async function cleanup(env, p) {
   }
   if (id <= p.to) await env.DB.prepare('INSERT INTO bot_jobs(kind,payload,created_at) VALUES(?,?,?)').bind('cleanup', JSON.stringify({ ...p, from: id }), iso()).run();
   return { deleted, next: id <= p.to ? id : null };
+}
+
+/** Тихо закрыть задачу по решению Анатолия: статус «Закрыта», время выполнения для таймеров, запись в журнал. */
+async function closeTicket(env, p) {
+  const now = iso();
+  const r = await env.DB.prepare("UPDATE tickets SET status='closed', closed_at=?, updated_at=?, done_at=COALESCE(done_at, ?), accepted_at=COALESCE(accepted_at, ?) WHERE id=? AND status!='closed'")
+    .bind(now, now, p.done_at || now, p.done_at || now, p.ticket_id).run();
+  if (r.meta.changes) await env.DB.prepare('INSERT INTO events(ticket_id,actor_id,event_type,detail,created_at) VALUES(?,?,?,?,?)').bind(p.ticket_id, p.actor_id, 'accept', p.note || '', now).run();
+  return { closed: !!r.meta.changes, ticket: ticketNo(p.ticket_id) };
 }
 
 /** Разовое объявление в рабочую группу (по просьбе Анатолия). В тихие группы (клиенты, колл-центр, Energo-Tech) — никогда. */
