@@ -1,4 +1,4 @@
-import { onMyChatMember, onGroupMessage, groupNotice } from './groups.mjs';
+import { onMyChatMember, onGroupMessage, groupNotice, parsePost, pickGroup, findTopic, rememberTopic } from './groups.mjs';
 import { onTechMessage, onOfflineMessage, ruleFor } from './tech.mjs';
 import { onCcMessage, stationReport } from './learn.mjs';
 import { isPayment, handlePayment } from './payments.mjs';
@@ -11,11 +11,11 @@ import { timersText, avgTimers, dur, timers } from './timers.mjs';
 import { hideRe, mentions, hiddenForChat, scrubMessage } from './hidden.mjs';
 import { rosterMatch } from './team.mjs';
 import { confirmLogin } from './tglogin.mjs';
-import { activeAsk, onCollect, forCollect } from './collect.mjs';
+import { activeAsk, onCollect, forCollect, forGroupCollect } from './collect.mjs';
 import { canSet, SETTER_DENY, DUE_CHOICES, dueChoice, routeFor, canAssign, viaHead } from './rules.mjs';
-import { submitWork, onReviewCallback, REASON_RE, saveLateReason, passTo } from './review.mjs';
+import { submitWork, onReviewCallback, REASON_RE, saveLateReason, passTo, canRedirect } from './review.mjs';
 // Логика Telegram-бота: доступ, черновики с одноразовым токеном, действия по задачам, вопросы.
-import { iso, ticketNo, STATUS_RU, getUser, activeUsers, getTicket, createTicket, applyAction, canRead, addEvent } from './db.mjs';
+import { iso, ticketNo, STATUS_RU, getUser, activeUsers, getTicket, createTicket, applyAction, canRead, canReview, addEvent } from './db.mjs';
 import { detectLang, findPeople, findStation, parseDue, parsePriority, makeTitle, intentOf, TZ_OFFSET_H } from './nlu.mjs';
 
 const SESSION_TTL_MS = 30 * 60e3;
@@ -61,11 +61,11 @@ export function ticketText(t) {
   const od = t.status !== 'closed' && t.status !== 'review' && new Date(t.due_at).getTime() < Date.now();
   return `🎫 <b>${ticketNo(t.id)}</b> · ${esc(t.title)}\nСтатус: ${STATUS_RU[t.status]}${od ? ' · ⚠️ просрочено' : ''}\nПриоритет: ${t.priority}\nИсполнитель: ${esc(t.assignee_name)} (${esc(t.assignee_department)})\nСрок: ${fmt(t.due_at)}${timersText(t)}${t.station ? `\nСтанция: ${esc(t.station)}` : ''}${t.block_reason && t.status === 'blocked' ? `\nБлокер: ${esc(t.block_reason)}` : ''}\nПостановщик: ${esc(t.author_name)}\n\nЧто нужно сделать: ${esc(t.description)}`;
 }
-const EV_RU = { ai_review: 'Бот проверил результат', handoff: 'Передана дальше', ai_fix: 'Дорабатывает по замечаниям бота', ai_declined: 'Сдал(а) без учёта замечаний бота', late_reason: 'Причина просрочки', created: 'Поставлена', take: 'Принял(а) в работу', block: 'Блокер', unblock: 'Снят блокер', review: 'Сдал(а) на проверку', accept: 'Принята, закрыта', close: 'Закрыта как выполненная', return: 'Возвращена в работу' };
+const EV_RU = { ai_review: 'Бот проверил результат', handoff: '↪️ Перенаправлена', ai_fix: 'Дорабатывает по замечаниям бота', ai_declined: 'Сдал(а) без учёта замечаний бота', late_reason: 'Причина просрочки', created: 'Поставлена', take: 'Принял(а) в работу', block: 'Блокер', unblock: 'Снят блокер', review: 'Сдал(а) на проверку', accept: 'Принята, закрыта', close: 'Закрыта как выполненная', return: 'Возвращена в работу' };
 // История задачи: кто и когда поставил, взял, сдал, закрыл.
 export async function historyText(env, id) {
-  const ev = (await env.DB.prepare('SELECT event_type, created_at FROM events WHERE ticket_id=? ORDER BY id').bind(id).all()).results || [];
-  const rows = ev.filter(e => EV_RU[e.event_type]).map(e => `${fmt(e.created_at)} · ${EV_RU[e.event_type]}`);
+  const ev = (await env.DB.prepare('SELECT event_type, detail, created_at FROM events WHERE ticket_id=? ORDER BY id').bind(id).all()).results || [];
+  const rows = ev.filter(e => EV_RU[e.event_type]).map(e => `${fmt(e.created_at)} · ${EV_RU[e.event_type]}${e.event_type === 'handoff' && e.detail ? ': ' + esc(String(e.detail).split(':')[0].slice(0, 120)) : ''}`);
   return rows.length ? '\n\n🕒 История:\n' + rows.join('\n') : '';
 }
 export async function partsText(env, t) {
@@ -75,6 +75,15 @@ export async function partsText(env, t) {
   return p.length > 1 ? `\n\n👥 Общая задача ${ticketNo(t.parent_id)}:\n` + p.map(x => `${ticketNo(x.id)} · ${esc(x.full_name)}: ${RU[x.status] || x.status}`).join('\n') : '';
 }
 export async function cardText(env, t) { return ticketText(t) + await partsText(env, t) + await historyText(env, t.id); }
+async function redirectMenuText(env, t) {
+  return `↪️ Кому перенаправить ${ticketNo(t.id)} · ${esc(t.title)}?\nСейчас: ${esc(t.assignee_name)}\n\nНет нужного человека в списке? Значит, он ещё не подключён: попросите его нажать Start в @${esc(env.BOT_USERNAME || 'EnerGosdbot')}.`;
+}
+async function redirectMenu(env, u, t) {
+  const ppl = (await visibleUsers(env, u.tg_id)).filter(p => p.tg_id !== t.assignee_id)
+    .sort((a, b) => (b.department === t.assignee_department) - (a.department === t.assignee_department) || a.full_name.localeCompare(b.full_name, 'ru')).slice(0, 16);
+  const rows = []; for (let i = 0; i < ppl.length; i += 2) rows.push(ppl.slice(i, i + 2).map(p => [`👤 ${p.full_name}`, `ho:${t.id}:${p.tg_id}`]));
+  return kb(rows);
+}
 export const reviewButtons = t => kb([[['✔️ Принять и закрыть', `t:${t.id}:accept`], ['↩️ Вернуть на доработку', `t:${t.id}:return`]]]);
 // Что исполнитель сдал: текст последней сдачи, иначе последнее сообщение исполнителя по задаче.
 export async function lastResult(env, t) {
@@ -104,7 +113,10 @@ function ticketButtons(u, t) {
   if (['in_progress', 'blocked'].includes(t.status) && (mine || boss)) b.push(['✅ На проверку', `t:${t.id}:review`]);
   if (t.status === 'blocked' && (mine || boss)) b.push(['↩️ Снять блокер', `t:${t.id}:unblock`]);
   if (t.status === 'review' && boss) { b.push(['✔️ Принять и закрыть', `t:${t.id}:accept`]); b.push(['↩️ Вернуть', `t:${t.id}:return`]); }
-  if (['new', 'in_progress', 'blocked'].includes(t.status) && boss && !mine) return kb([b, [['✔️ Выполнена, закрыть', `t:${t.id}:close`]]]);
+  const rows = [b];
+  if (['new', 'in_progress', 'blocked'].includes(t.status) && boss && !mine) rows.push([['✔️ Выполнена, закрыть', `t:${t.id}:close`]]);
+  if (['new', 'in_progress', 'blocked'].includes(t.status) && canRedirect(u, t)) rows.push([['↪️ Перенаправить', `rd:${t.id}`]]);
+  if (rows.length > 1) return kb(rows.filter(r => r.length));
   return b.length ? kb([b]) : undefined;
 }
 
@@ -188,7 +200,7 @@ export async function notifyAssignee(env, t, actorId, prefix = '🆕 Вам за
     const hint = String(t.description || '').match(/Предложено передать: (.+)$/m)?.[1];
     const team = ((await env.DB.prepare("SELECT tg_id, full_name FROM users WHERE department=? AND tg_id<>? AND role IN ('employee','manager') ORDER BY full_name").bind(a.department, a.tg_id).all()).results || [])
       .sort((x, y) => (y.full_name === hint) - (x.full_name === hint)).slice(0, 6);
-    rows = [[['▶️ Возьму сам', `t:${t.id}:take`]], ...team.map(x => [[`👤 Передать: ${x.full_name}`, `ho:${t.id}:${x.tg_id}`]])];
+    rows = [[['▶️ Возьму сам', `t:${t.id}:take`]], ...team.map(x => [[`👤 Передать: ${x.full_name}`, `ho:${t.id}:${x.tg_id}`]]), [['↪️ Перенаправить другому', `rd:${t.id}`]]];
   }
   const r = await send(env, t.assignee_id, prefix + '\n\n' + ticketText(t), kb(rows), { ticket_id: t.id, kind: 'assigned' });
   if (!r?.ok && warn) await send(env, t.author_id, `⚠️ ${ticketNo(t.id)} не доставлена: ${esc(t.assignee_name)} ещё не открыл(а) бота @${esc(env.BOT_USERNAME || '')}. Попросите нажать Start: задача придёт автоматически.`, undefined, { ticket_id: t.id, kind: 'undelivered' });
@@ -229,6 +241,19 @@ async function handleText(env, u, chatId, text, opts = {}) {
     if (!t || !canRead(u, t)) return send(env, chatId, `Задача ${ticketNo(+rm[1])} не найдена или недоступна.`);
     return send(env, chatId, await saveLateReason(env, u, t, rm[2].trim(), send));
   }
+  // 18.12 Анатолий: «Напиши в группу Operational: …» в личке — бот показывает текст и публикует после кнопки.
+  const pp = parsePost(text);
+  if (pp && ['admin', 'director'].includes(u.role)) {
+    if (draft) await clearSession(env, chatId); // публикация, а не задача: висящий черновик снимаем
+    const gs = (await env.DB.prepare("SELECT chat_id, title, mode FROM tg_groups WHERE active=1 AND COALESCE(mode,'') NOT IN ('tech','cc','intake')").all()).results || [];
+    const g = pickGroup(gs, pp.header);
+    if (!g) return send(env, chatId, `В какую группу? Например: «Спроси в группе Operational: кто будет пиццу на обед?»\nДоступны: ${gs.map(x => '«' + esc(x.title) + '»').join(', ') || 'нет'}.`);
+    const tp = await findTopic(env, g.chat_id, pp.topic);
+    if (tp.missing) return send(env, chatId, `В «${esc(g.title)}» не знаю тему «${esc(pp.topic)}»: Telegram не даёт боту список тем, бот запоминает их по сообщениям.${tp.known?.length ? `\nЗнаю: ${tp.known.map(x => '«' + esc(x) + '»').join(', ')}.` : ''}\nНапишите в нужной теме что угодно с @${esc(env.BOT_USERNAME || 'EnerGosdbot')}, и повторите команду. Или опубликую в общий чат группы — напишите без темы.`);
+    const tok = newToken();
+    await env.DB.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').bind('post:' + tok, JSON.stringify({ chat_id: g.chat_id, title: g.title + (tp.name ? ' → ' + tp.name : ''), thread_id: tp.thread_id || null, text: pp.body, by: u.tg_id })).run();
+    return send(env, chatId, `📣 Опубликую в «${esc(g.title)}»${tp.name ? `, тема «${esc(tp.name)}»` : ''}:\n\n${esc(pp.body)}`, kb([[['📤 Отправить', `pp:${tok}`], ['✖️ Отмена', `pq:${tok}`]]]));
+  }
   const it = intentOf(text, { draft, topic });
 
   if (it.kind === 'draft_cancel') { await clearSession(env, chatId); return send(env, chatId, 'Отменил, ничего не записал.'); }
@@ -250,8 +275,15 @@ async function handleText(env, u, chatId, text, opts = {}) {
   }
   if (it.kind === 'help') return send(env, chatId, helpText(u));
   if (it.kind === 'my_tasks') {
-    const r = (await env.DB.prepare(`SELECT t.* FROM tickets t WHERE t.assignee_id=? AND t.status!='closed' ORDER BY t.due_at`).bind(u.tg_id).all()).results || [];
-    return send(env, chatId, r.length ? '📋 Ваши задачи:\n' + r.map(t => `${ticketNo(t.id)} · ${esc(t.title)} · ${STATUS_RU[t.status]} · до ${fmt(t.due_at)}`).join('\n') : 'Открытых задач нет 👍');
+    // 18.12 Анатолий: /tasks у постановщика пустой — показываем и «мне поручено», и «я поставил».
+    const q = w => env.DB.prepare(`SELECT t.*, a.full_name AS assignee_name FROM tickets t JOIN users a ON a.tg_id=t.assignee_id WHERE ${w} AND t.status!='closed' ORDER BY t.status='review' DESC, t.due_at`).bind(u.tg_id).all().then(x => x.results || []);
+    const mine = await q('t.assignee_id=?'), set = (await q('t.author_id=?')).filter(t => t.assignee_id !== u.tg_id);
+    const line = (t, who) => `${t.status === 'review' ? '📨' : t.status !== 'review' && new Date(t.due_at).getTime() < Date.now() ? '⚠️' : '•'} ${ticketNo(t.id)} · ${esc(t.title)}${who ? ` · ${esc(t.assignee_name)}` : ''} · ${STATUS_RU[t.status]} · до ${fmt(t.due_at)} · ⏱ ${dur(timers(t)?.total)}`;
+    const parts = [];
+    if (mine.length) parts.push(`📋 Мне поручено (${mine.length}):\n` + mine.map(t => line(t)).join('\n'));
+    if (set.length) parts.push(`📤 Я поставил(а) (${set.length}):\n` + set.slice(0, 40).map(t => line(t, true)).join('\n') + (set.length > 40 ? `\n… и ещё ${set.length - 40}` : ''));
+    const rv = set.filter(t => t.status === 'review').length;
+    return send(env, chatId, parts.length ? parts.join('\n\n') + (rv ? `\n\n📨 Ждут вашей проверки: ${rv}. Напишите «Что по EG-…», чтобы открыть, или «Закрой EG-…».` : '') : 'Открытых задач нет 👍');
   }
   if (it.kind === 'overdue') {
     const r = await overdueList(env, u);
@@ -273,7 +305,27 @@ async function handleText(env, u, chatId, text, opts = {}) {
   if (it.kind.startsWith('ticket_')) {
     const t = await getTicket(env, it.id);
     if (!t || !canRead(u, t)) return send(env, chatId, `Задача ${ticketNo(it.id)} не найдена или недоступна.`);
-    if (it.kind === 'ticket_show') return send(env, chatId, ticketText(t), ticketButtons(u, t));
+    if (it.kind === 'ticket_show') return send(env, chatId, await cardText(env, t), ticketButtons(u, t));
+    if (it.kind === 'ticket_redirect') {
+      if (!canRedirect(u, t)) return send(env, chatId, `Перенаправить ${ticketNo(t.id)} может постановщик (${esc(t.author_name)}) или руководитель.`);
+      const hits = findPeople(text.replace(/\beg[-\s]?\d+\b/i, ''), users).filter(h => h.user.tg_id !== u.tg_id || h.user.tg_id !== t.assignee_id);
+      const who = hits.find(h => h.user.tg_id !== t.assignee_id)?.user;
+      if (!who) return send(env, chatId, (/[А-ЯЁA-Z][а-яёa-z]{2,}/.test(text.replace(/^по\s+eg-?\d+/i, '').replace(/перенаправ\S*|переда\S*|переназнач\S*/i, '')) ? 'Не нашёл этого человека среди подключённых к боту: пусть нажмёт Start в @' + esc(env.BOT_USERNAME || 'EnerGosdbot') + '. ' : '') + await redirectMenuText(env, t), await redirectMenu(env, u, t));
+      const r = await passTo(env, u, t.id, who.tg_id, deps());
+      return send(env, chatId, r.text);
+    }
+    // Закрыть словами (18.12): постановщик/руководитель — «Закрой», «Принимаю», «Выполнена»; исполнитель — это сдача.
+    const boss = canReview(u, t) && u.tg_id !== t.assignee_id;
+    if (it.kind === 'ticket_close' || (it.kind === 'ticket_done' && boss)) {
+      if (t.status === 'closed') return send(env, chatId, `${ticketNo(t.id)} уже закрыта.\n\n` + await cardText(env, t));
+      if (boss) {
+        const r = await applyAction(env, u, t.id, t.status === 'review' ? 'accept' : 'close', 'словами: ' + text.slice(0, 200));
+        if (!r.ok) return send(env, chatId, r.error);
+        await notifyAfterAction(env, r.ticket, u, t.status === 'review' ? 'accept' : 'close');
+        return send(env, chatId, `✔️ ${ticketNo(t.id)} закрыта.\n\n` + await cardText(env, r.ticket));
+      }
+      if (u.tg_id !== t.assignee_id) return send(env, chatId, `Закрыть ${ticketNo(t.id)} может постановщик (${esc(t.author_name)}) или руководитель.`);
+    }
     if (it.kind === 'ticket_note') {
       await addEvent(env, t.id, u.tg_id, 'note', text);
       // Комментарий по задаче — второй стороне (постановщик ↔ исполнитель), а не новая задача.
@@ -381,11 +433,31 @@ async function handleCallback(env, u, cq) {
     const r = await send(env, d.assignee_id, `📩 Запрос от ${esc(u.full_name)} (не задача, без срока):\n${esc(d.source_text || d.title)}`, undefined, { kind: 'request' });
     return send(env, chatId, r?.ok ? `Отправил запрос: ${esc(a?.full_name || '')}.` : `Не доставил: ${esc(a?.full_name || '')} ещё не открыл(а) бота.`);
   }
+  m = data.match(/^p([pq]):([0-9a-f]{12})$/);
+  if (m) {
+    const row = await env.DB.prepare('SELECT value FROM settings WHERE key=?').bind('post:' + m[2]).first();
+    if (!row) return ack('Уже отправлено или отменено');
+    await env.DB.prepare('DELETE FROM settings WHERE key=?').bind('post:' + m[2]).run();
+    await dropButtons();
+    if (m[1] === 'q') { await ack('Отменено'); return send(env, chatId, 'Отменил, в группу ничего не ушло.'); }
+    const p = JSON.parse(row.value);
+    if (!['admin', 'director'].includes(u.role)) return ack('Нет прав');
+    const r = await send(env, p.chat_id, esc(p.text), undefined, { kind: 'announce', extra: p.thread_id ? { message_thread_id: p.thread_id } : {} });
+    await ack(r?.ok ? 'Отправлено' : 'Не отправилось');
+    return send(env, chatId, r?.ok ? `✅ Опубликовал в «${esc(p.title)}».` : `Не получилось отправить в «${esc(p.title)}»: ${esc(r?.description || 'ошибка Telegram')}.`);
+  }
+  m = data.match(/^rd:(\d+)$/);
+  if (m) {
+    const t = await getTicket(env, +m[1]);
+    if (!t || !canRedirect(u, t)) return ack('Перенаправить может руководитель или постановщик');
+    await ack();
+    return send(env, chatId, await redirectMenuText(env, t), await redirectMenu(env, u, t));
+  }
   m = data.match(/^ho:(\d+):(\d+)$/);
   if (m) {
     const r = await passTo(env, u, +m[1], +m[2], deps());
     if (!r.ok) return ack(r.text);
-    await dropButtons(); await ack('Передано');
+    await dropButtons(); await ack('Перенаправлено');
     return send(env, chatId, r.text);
   }
   m = data.match(/^rv:(\d+):(fix|asis)$/);
@@ -453,6 +525,23 @@ async function handleCallback(env, u, cq) {
   return ack();
 }
 
+// Участники офисной группы: Telegram не отдаёт боту список, поэтому запоминаем каждого, кто пишет (или вступает).
+async function rememberMember(env, chatId, f) {
+  if (!f || f.is_bot) return;
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS group_members (chat_id INTEGER NOT NULL, tg_id INTEGER NOT NULL, name TEXT, username TEXT, last_at TEXT NOT NULL, PRIMARY KEY(chat_id, tg_id))').run();
+  await env.DB.prepare('INSERT INTO group_members(chat_id,tg_id,name,username,last_at) VALUES(?,?,?,?,?) ON CONFLICT(chat_id,tg_id) DO UPDATE SET name=excluded.name, username=excluded.username, last_at=excluded.last_at')
+    .bind(chatId, f.id, [f.first_name, f.last_name].filter(Boolean).join(' ').slice(0, 80), f.username || null, iso()).run();
+}
+/** Название офисной группы, где человек состоит (по Telegram getChatMember), или null. */
+async function officeMember(env, tgId) {
+  const gs = (await env.DB.prepare("SELECT chat_id, title FROM tg_groups WHERE active=1 AND mode='office'").all()).results || [];
+  for (const g of gs) {
+    const r = await tg(env, 'getChatMember', { chat_id: g.chat_id, user_id: tgId }).catch(() => null);
+    if (r?.ok && ['creator', 'administrator', 'member', 'restricted'].includes(r.result?.status)) return g.title;
+  }
+  return null;
+}
+
 export async function handleUpdate(env, upd) {
   const seen = await env.DB.prepare('INSERT OR IGNORE INTO processed_updates(update_id,created_at) VALUES(?,?)').bind(upd.update_id, iso()).run();
   if (!seen.meta.changes) return; // дубль от Telegram
@@ -478,11 +567,23 @@ export async function handleUpdate(env, upd) {
     if (chatType === 'private') return onClientMessage(env, upd.message, { send });
     return;
   }
+  if (upd.message && (chatType === 'group' || chatType === 'supergroup') && upd.message.from && !upd.message.from.is_bot) {
+    const a = await activeAsk(env, upd.message.from.id);
+    if (a && forGroupCollect(upd.message) && await env.DB.prepare('SELECT 1 FROM tg_groups WHERE chat_id=? AND active=1').bind(upd.message.chat.id).first())
+      return onCollect(env, upd.message, a, { send, tg, group: upd.message.chat.title || 'группа' });
+  }
+  // 18.12 «EnerGo Operational» (весь офис, Анатолий): режим office — бот молчит, запоминает участников; отвечает только на упоминание/reply.
+  if (upd.message && (chatType === 'group' || chatType === 'supergroup')) {
+    const og = await env.DB.prepare("SELECT 1 FROM tg_groups WHERE chat_id=? AND active=1 AND mode='office'").bind(upd.message.chat.id).first().catch(() => null);
+    if (og) { await rememberMember(env, upd.message.chat.id, upd.message.from).catch(() => {}); for (const nm of upd.message.new_chat_members || []) await rememberMember(env, upd.message.chat.id, nm).catch(() => {}); }
+  }
   if (upd.message && (chatType === 'group' || chatType === 'supergroup')) return onGroupMessage(env, upd.message, { send, tg, handleText, notifyAssignee, fmt, submit });
   if (upd.callback_query && (chatType === 'group' || chatType === 'supergroup')) return onGroupCallback(env, upd.callback_query, { tg, notifyAssignee, fmt, send, notifyAfterAction, submit });
   if (chatType && chatType !== 'private') return;
   let u = await getUser(env, from.id);
   if (!u) {
+    // 18.12: участник офисной группы (mode office) подключается сразу, без подтверждения админом — один шаг (Start).
+    const office = await officeMember(env, from.id).catch(() => null);
     // Есть в справочнике сайта — роль и отдел оттуда, без подтверждения; иначе по-старому (ADMIN_TELEGRAM_ID или ждать админа).
     const dr = deskRole(await dirPerson(env, from.id));
     const isAdmin = dr ? dr.role === 'admin' : await isDeskAdmin(env, from.id);
@@ -490,6 +591,14 @@ export async function handleUpdate(env, upd) {
     await env.DB.prepare('INSERT OR IGNORE INTO users(tg_id,full_name,username,role,department,created_at) VALUES(?,?,?,?,?,?)')
       .bind(from.id, (dr?.name || name).slice(0, 80), from.username || null, dr ? dr.role : isAdmin ? 'admin' : 'pending', dr ? dr.department : isAdmin ? 'Руководство' : 'Общее', iso()).run();
     u = await getUser(env, from.id);
+    if (!dr && !isAdmin && office) {
+      await env.DB.prepare("UPDATE users SET role='employee' WHERE tg_id=? AND role='pending'").bind(from.id).run();
+      u = await getUser(env, from.id);
+      const admins = (await env.DB.prepare("SELECT tg_id FROM users WHERE role='admin'").all()).results || [];
+      for (const a of admins) await send(env, a.tg_id, `👤 Подключился(ась) из группы «${esc(office)}»: ${esc(name)}${from.username ? ' @' + esc(from.username) : ''}. Доступ выдан (сотрудник).`, undefined, { kind: 'joined' });
+      await send(env, from.id, `Здравствуйте, ${esc(from.first_name || name)}! 👋 Вы подключены к EnerGo Service Desk. Сюда будут приходить ваши задачи, а ответить можно текстом или голосовым.`);
+      return;
+    }
     if (!dr && !isAdmin) {
       const admins = (await env.DB.prepare("SELECT tg_id FROM users WHERE role='admin'").all()).results || [];
       const guess = rosterMatch(name, from.username);

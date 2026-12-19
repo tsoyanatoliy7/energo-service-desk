@@ -30,13 +30,20 @@ test('Поручение ask: запрос по почте → личка; от�
   const it = await env.DB.prepare("SELECT * FROM collect_items WHERE kind='document'").first();
   assert.equal(it.stored, `kbin:crm-kc:${it.id}`); assert.ok(env.SITE_DATA.m.get(it.stored));
   assert.match(sent.at(-1).text, /«ТЗ CRM.pdf»/);
+  // 18.12: голосовое — распознаётся в текст, текст в базе и в KV сайта.
+  env.AI = { run: async () => ({}) }; env.STT_FAKE = async () => 'Процесс возврата: оператор проверяет сессию в CRM и оформляет возврат';
+  await handleUpdate(env, { update_id: 9010, message: { message_id: 9010, from: { id: 60, first_name: 'Алибек' }, chat: { id: 60, type: 'private' }, voice: { file_id: 'V1', duration: 40, mime_type: 'audio/ogg', file_size: 3 } } });
+  const v = await env.DB.prepare("SELECT * FROM collect_items WHERE kind='voice'").first();
+  assert.match(v.text, /Процесс возврата/); assert.match(env.SITE_DATA.m.get(`kbin:crm-kc:${v.id}:text`), /оформляет возврат/);
+  assert.match(sent.at(-1).text, /Сохранил голосовое\.\n🎤 Распознал: «Процесс возврата/);
+  delete env.AI; delete env.STT_FAKE;
   // альбом: один ответ
   const before = sent.length;
   for (const id of [9002, 9003]) await handleUpdate(env, { update_id: id, message: { message_id: id, media_group_id: 'G', from: { id: 60 }, chat: { id: 60, type: 'private' }, photo: [{ file_id: 'p' + id, file_size: 3 }] } });
   assert.equal(sent.filter((s, i) => i >= before && s.method === 'sendMessage').length, 1);
 
   await handleUpdate(env, msg({ id: 60, name: 'Алибек' }, 'всё'));
-  assert.match(sent.at(-1).text, /Спасибо! Получил 4/);
+  assert.match(sent.at(-1).text, /Спасибо! Получил 5/);
   assert.ok((await env.DB.prepare('SELECT closed_at FROM collect_asks WHERE tg_id=60').first()).closed_at);
 });
 
@@ -57,8 +64,8 @@ test('Разовое поручение из кода ставится один 
   for (let i = 0; i < 6; i++) await runJobs(env, { send, fmt });
   assert.equal((await env.DB.prepare("SELECT COUNT(*) n FROM bot_jobs WHERE kind='ask'").first()).n, SEED_JOBS.filter(j => j.kind === 'ask').length);
   const toA = sent.filter(s => s.chat_id === 60 && s.method === 'sendMessage');
-  assert.equal(toA.length, 2, 'запрос 12.12 и напоминание 16.12, без повторов');
-  assert.match(toA[0].text, /OCPI/); assert.match(toA[1].text, /Напоминаю/);
+  assert.equal(toA.length, 3, 'запрос 12.12, напоминание 16.12 и про голосовые 18.12, без повторов');
+  assert.match(toA[0].text, /OCPI/); assert.match(toA[1].text, /Напоминаю/); assert.match(toA[2].text, /голосовыми/);
 });
 
 test('Без Telegram на сайте: находит по имени в боте, двусмысленность — ошибка', async () => {
@@ -130,4 +137,21 @@ test('Рабочие сообщения про станции и ответы н
   assert.equal(forCollect({ text: 'ок', reply_to_message: { text: '📊 Сводка Energo-Tech' } }), false);
   assert.equal(forCollect({ text: 'вот ТЗ', reply_to_message: { text: 'Мы наполняем базу знаний Service Desk' } }), true);
   assert.equal(forCollect({ document: { file_id: 'x' } }), true);
+});
+
+test('18.12: пока приём открыт, по теме задания бот берёт и из группы (тихо, подтверждение в личку); станции — нет', async () => {
+  resetSchemaFlag(); resetDirCache();
+  const { env, sent } = makeEnv();
+  await ensureSchema(env);
+  const { ask } = await import('../src/collect.mjs');
+  await env.DB.prepare("INSERT INTO users(tg_id,full_name,role,department,created_at) VALUES(60,'Алибек','manager','Продукт/IT','x')").run();
+  await env.DB.prepare("INSERT INTO tg_groups(chat_id,title,department,active,created_at) VALUES(-500,'EnerGo Express','Руководство',1,'x')").run();
+  await ask(env, { tg_id: 60, topic: 'crm-kc', text: 'пришлите процессы', days: 7 }, { send });
+  const g = (id, text) => ({ update_id: id, message: { message_id: id, from: { id: 60, first_name: 'Алибек' }, chat: { id: -500, type: 'supergroup', title: 'EnerGo Express' }, text } });
+  await handleUpdate(env, g(9501, 'не все процессы есть, которые бот просит'));
+  await handleUpdate(env, g(9502, 'По EnerGo 21 Камардин съездит'));
+  const items = (await env.DB.prepare('SELECT text FROM collect_items').all()).results;
+  assert.equal(items.length, 1); assert.match(items[0].text, /\[группа «EnerGo Express»\] не все процессы есть/);
+  assert.match(sent.filter(s => s.chat_id === 60).at(-1).text, /Сохранил из группы «EnerGo Express»/);
+  assert.equal(sent.filter(s => s.chat_id === -500).length, 0, 'в группу ничего не пишем');
 });

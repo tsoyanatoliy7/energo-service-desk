@@ -134,9 +134,13 @@ export function intentOf(text, ctx = {}) {
   const eg = s.match(/\beg[-\s]?0*(\d{1,6})\b/);
   if (eg) {
     const id = +eg[1];
+    if (/перенаправ|переназнач|переда(й|йте|ть|м)(?![а-яё])|o'tkaz|ўтказ/.test(s)) return { kind: 'ticket_redirect', id };
+    // 18.12 Анатолий: «Закрой эту задачу», «принимаю» — команда постановщика; «Что по задаче EG-27» — вопрос о статусе.
+    if (/(^|[^а-яё])(закр(ой|ойте|ыть|ываем|ываю)|прими(те)?|принима(ю|ем)|принять)(?![а-яё])|yop(ing|ib qo'y)/.test(s)) return { kind: 'ticket_close', id };
+    if (/^(покажи|что (с|по)|как (там|дела|с|по|идёт|идет)|какой статус|статус|где|на каком|в каком)/.test(s)) return { kind: 'ticket_show', id };
     if (/жд[её]м|блок|останов|не можем|kutyapmiz|to'xta|тўхта/.test(s)) return { kind: 'ticket_block', id };
     if (/готов|сделал|сделано|выполн|прошл|заверш|закры(л|ла|ли|та|то)(?![а-яё])|yopildi|ёпилди|провер(ил|ила|ено|ил[аи]?)(?![а-яё])|bajarildi|tayyor|тайёр|бажарилди/.test(s)) return { kind: 'ticket_done', id };
-    if (/^(покажи|что с|статус)/.test(s) || s.replace(/\beg[-\s]?\d+\b/, '').trim().length < 3) return { kind: 'ticket_show', id };
+    if (/\?\s*$/.test(s) || s.replace(/\beg[-\s]?\d+\b/, '').trim().length < 3) return { kind: 'ticket_show', id };
     return { kind: 'ticket_note', id };
   }
   if (/напомина|напомнил|eslat|эслат/.test(s)) return { kind: 'reminders_q', scope: /про вс|все|hammasi/.test(s) ? 'all' : 'topic', count: /сколько|necha/.test(s) };

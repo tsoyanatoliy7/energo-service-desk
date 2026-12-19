@@ -117,8 +117,8 @@ test('Станция не работает: Алибек → комментар�
   await handleUpdate(env, cb(OZ, btn(oz, 'ho:')));
   t = await env.DB.prepare('SELECT * FROM tickets WHERE id=1').first();
   assert.equal(t.assignee_id, 8);
-  assert.match(to(sent, 8).at(-1).text, /Вам задача от Озод/);
-  assert.match(to(sent, 1).at(-1).text, /передана: Тимран/);
+  assert.match(to(sent, 8).at(-1).text, /Вам перенаправлена задача от Озод/);
+  assert.match(to(sent, 1).at(-1).text, /перенаправлена: Озод → Тимран/);
 });
 
 test('Группа с автозадачами (Express): новости только о задачах владельца, отчёт туда не идёт', async () => {
@@ -161,7 +161,9 @@ test('Ошибка 07.12: Виктор → Анатолию нельзя (тол
   // Ответ reply на сообщение бота с номером — тоже по задаче
   await handleUpdate(env, { update_id: 99001, message: { message_id: 5, from: { id: 5, first_name: 'Виктор' }, chat: { id: 5, type: 'private' }, text: 'Классно, принимаю', reply_to_message: { message_id: 3, text: '📨 EG-0001 на проверке' } } });
   assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM tickets').first()).n, 1);
-  assert.match(to(sent, 4).at(-1).text, /Виктор: Классно, принимаю/);
+  // 18.12: «принимаю» от постановщика — это приёмка, задача закрыта, исполнителю «Принято».
+  assert.equal((await env.DB.prepare('SELECT status FROM tickets WHERE id=1').first()).status, 'closed');
+  assert.match(to(sent, 4).at(-1).text, /Принято: EG-0001/);
 });
 
 test('Сотрудник чужого отдела — через руководителя; руководитель берёт или передаёт', async () => {

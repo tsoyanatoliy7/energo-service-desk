@@ -37,6 +37,16 @@ export const SEED_JOBS = [
   // 18.12.2026, Анатолий: EG-0016 (Алибек, «Проверить загрузку продаж») выполнена — закрыть, напоминания снять.
   // Выполнение — 13.12, когда Алибек ответил «11.12 выгрузка была». Без сообщений людям.
   { tag: 'close-eg16-1812', kind: 'close', payload: { ticket_id: 16, actor_id: 465302552, done_at: '2026-12-13T17:26:32.460Z', note: 'Закрыта по подтверждению Анатолия 18.12: выгрузка за 11.12 была. Ежедневную проверку продаж в 9:00 делает сайт.' } },
+  // 18.12.2026 09:49 Ташкент, Анатолий в боте: «Закрой эту задачу» (EG-0027) — бот тогда не понял, закрываем.
+  { tag: 'close-eg27-1812', kind: 'close', payload: { ticket_id: 27, actor_id: 465302552, note: 'Закрыта по просьбе Анатолия 18.12 («Закрой эту задачу»).' } },
+  // 18.12.2026, Анатолий (в группе Алибеку: «можно голосовыми наговорить процессы, он примет»): снова открыть приём
+  // материалов у Алибека (закрылся 17.12 его «готово» по другой задаче) и сказать, что голосовые принимаются.
+  { tag: 'ask-alibek-voice-1812', kind: 'ask', payload: { email: 'a.kussainov@energocharge.uz', names: ['алибек', 'alibek', 'kussainov', 'кусаинов'], topic: 'crm-kc', days: 14, text: "Алибек, привет! 👋 По процессам для базы знаний Service Desk: не обязательно писать, можно наговорить голосовыми прямо сюда 🎤 Бот распознает речь, покажет текст и сохранит. Если какого-то процесса пока нет, так и скажите: «процесса нет» и как делаете сейчас. Можно частями. Когда закончите, напишите «всё». Приём открыт до 01.01." } },
+  // 18.12.2026, Анатолий добавил бота в «EnerGo Operational» (весь офис). Бот подключил её молча как колл-центр (cc) — неверно.
+  // Режим office: молчит, запоминает участников, участники подключаются по Start без подтверждения.
+  { tag: 'office-operational-1812', kind: 'groupmode', payload: { chat_id: -1002648906335, mode: 'office', department: 'Руководство' } },
+  // 18.12 12:44: бот принял «Спроси в группе Operational…» за задачу Анатолия — висящий черновик снять.
+  { tag: 'clear-draft-anatoliy-1812', kind: 'clearsession', payload: { tg_id: 465302552 } },
 ];
 async function seedJobs(env) {
   if (!env.PAY_CHAT_ID) return; // только боевой бот (переменная есть лишь в production)
@@ -59,7 +69,7 @@ export async function runJobs(env, { send, fmt }) {
     const lock = await env.DB.prepare('UPDATE bot_jobs SET done_at=? WHERE id=? AND done_at IS NULL').bind(iso(), j.id).run();
     if (!lock.meta.changes) continue;
     let result;
-    try { result = j.kind === 'remind' ? await remind(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'cleanup' ? await cleanup(env, JSON.parse(j.payload)) : j.kind === 'task' ? await task(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'ask' ? await ask(env, JSON.parse(j.payload), { send }) : j.kind === 'ticket' ? await ticketFor(env, JSON.parse(j.payload)) : j.kind === 'post' ? await post(env, JSON.parse(j.payload), { send }) : j.kind === 'netdigest' ? await sendNetworkDigest(env, { send }, Date.now(), env.NET_DIGEST_CHAT) : j.kind === 'close' ? await closeTicket(env, JSON.parse(j.payload)) : { error: 'unknown kind' }; }
+    try { result = j.kind === 'remind' ? await remind(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'cleanup' ? await cleanup(env, JSON.parse(j.payload)) : j.kind === 'task' ? await task(env, JSON.parse(j.payload), { send, fmt }) : j.kind === 'ask' ? await ask(env, JSON.parse(j.payload), { send }) : j.kind === 'ticket' ? await ticketFor(env, JSON.parse(j.payload)) : j.kind === 'post' ? await post(env, JSON.parse(j.payload), { send }) : j.kind === 'groupmode' ? await groupMode(env, JSON.parse(j.payload)) : j.kind === 'clearsession' ? await env.DB.prepare("DELETE FROM sessions WHERE tg_id=? AND kind='draft'").bind(JSON.parse(j.payload).tg_id).run().then(r => ({ cleared: r.meta.changes })) : j.kind === 'close' ? await closeTicket(env, JSON.parse(j.payload)) : j.kind === 'netdigest' ? await sendNetworkDigest(env, { send }, Date.now(), env.NET_DIGEST_CHAT) : { error: 'unknown kind' }; }
     catch (e) { result = { error: String(e?.message || e).slice(0, 200) }; }
     await env.DB.prepare('UPDATE bot_jobs SET result=? WHERE id=?').bind(JSON.stringify(result).slice(0, 2000), j.id).run();
     // Итог запроса материалов виден и без доступа к D1: KV сайта desk:jobres:<id> (30 дней).
@@ -106,6 +116,11 @@ async function cleanup(env, p) {
   }
   if (id <= p.to) await env.DB.prepare('INSERT INTO bot_jobs(kind,payload,created_at) VALUES(?,?,?)').bind('cleanup', JSON.stringify({ ...p, from: id }), iso()).run();
   return { deleted, next: id <= p.to ? id : null };
+}
+
+async function groupMode(env, p) {
+  const r = await env.DB.prepare('UPDATE tg_groups SET mode=?, auto=0, allday=0, department=COALESCE(?, department) WHERE chat_id=?').bind(p.mode, p.department || null, p.chat_id).run();
+  return { ok: !!r.meta.changes, chat_id: p.chat_id, mode: p.mode };
 }
 
 /** Тихо закрыть задачу по решению Анатолия: статус «Закрыта», время выполнения для таймеров, запись в журнал. */

@@ -6,6 +6,10 @@
 // Просрочено → без причины не сдать: «По EG-0042 причина: …».
 import { iso, ticketNo, getTicket, applyAction, addEvent } from './db.mjs';
 import { readDir } from './teamdir.mjs';
+import { dur } from './timers.mjs';
+import { canReview } from './db.mjs';
+/** Перенаправить задачу (18.12): постановщик, админ/директор, руководитель отдела исполнителя, или сам исполнитель-руководитель. */
+export const canRedirect = (u, t) => !!u && !!t && (canReview(u, t) || u.tg_id === t.author_id || (u.tg_id === t.assignee_id && ['admin', 'director', 'manager'].includes(u.role)));
 
 const esc = s => String(s ?? '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
 export const REVIEW_SCHEMA = `CREATE TABLE IF NOT EXISTS ai_reviews (id INTEGER PRIMARY KEY AUTOINCREMENT, ticket_id INTEGER NOT NULL, result TEXT, ai_text TEXT, status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL, decided_at TEXT)`;
@@ -153,14 +157,20 @@ async function handoff(env, u, t, comment, deps) {
 /** Кнопка ho:<id>:<tg> — руководитель передаёт задачу сотруднику. */
 export async function passTo(env, u, id, toId, deps) {
   const t = await getTicket(env, id);
-  if (!t || !(t.assignee_id === u.tg_id || u.role === 'admin')) return { ok: false, text: 'Передать может тот, у кого задача' };
-  if (t.status !== 'new' && t.status !== 'in_progress') return { ok: false, text: 'Задачу уже нельзя передать' };
-  const to = await env.DB.prepare('SELECT * FROM users WHERE tg_id=?').bind(toId).first();
-  if (!to) return { ok: false, text: 'Сотрудник не найден' };
-  await env.DB.prepare("UPDATE tickets SET assignee_id=?, status='new', updated_at=? WHERE id=?").bind(toId, iso(), id).run();
-  await addEvent(env, id, u.tg_id, 'handoff', `${u.full_name} → ${to.full_name}`);
+  if (!t || !canRedirect(u, t)) return { ok: false, text: 'Перенаправить может руководитель или постановщик' };
+  if (!['new', 'in_progress', 'blocked'].includes(t.status)) return { ok: false, text: 'Задачу уже нельзя перенаправить' };
+  const to = await env.DB.prepare("SELECT * FROM users WHERE tg_id=? AND role!='pending'").bind(toId).first();
+  if (!to) return { ok: false, text: 'Сотрудник не подключён к боту' };
+  if (to.tg_id === t.assignee_id) return { ok: false, text: 'Задача уже у этого сотрудника' };
+  // 18.12 Анатолий: перенаправление — таймер «с постановки» идёт дальше, «с принятия» начнётся у нового исполнителя;
+  // кто сколько держал задачу — в истории.
+  const held = t.accepted_at ? ` (в работе ${dur(Date.now() - new Date(t.accepted_at).getTime())})` : ' (не принимал(а))';
+  const r = await env.DB.prepare("UPDATE tickets SET assignee_id=?, status='new', accepted_at=NULL, block_reason=NULL, updated_at=? WHERE id=? AND assignee_id=?").bind(toId, iso(), id, t.assignee_id).run();
+  if (!r.meta.changes) return { ok: false, text: 'Задачу только что изменил кто-то другой' };
+  await addEvent(env, id, u.tg_id, 'handoff', `${t.assignee_name}${held} → ${to.full_name}`);
   const tk = await getTicket(env, id);
-  await deps.notifyAssignee(env, tk, u.tg_id, `🆕 Вам задача от ${esc(u.full_name)}`);
-  if (tk.author_id !== u.tg_id) await deps.send(env, tk.author_id, `👤 ${ticketNo(id)} передана: ${esc(to.full_name)} (назначил ${esc(u.full_name)}).`, undefined, { ticket_id: id, kind: 'handoff' });
-  return { ok: true, text: `${ticketNo(id)} передана: ${esc(to.full_name)}. Я буду следить за сроком и напоминать.` };
+  await deps.notifyAssignee(env, tk, u.tg_id, `↪️ Вам перенаправлена задача от ${esc(u.full_name)} (была у ${esc(t.assignee_name)})`);
+  if (t.assignee_id !== u.tg_id) await deps.send(env, t.assignee_id, `↪️ ${ticketNo(id)} · ${esc(t.title)} перенаправлена: ${esc(to.full_name)} (решил ${esc(u.full_name)}). С вас задача снята.`, undefined, { ticket_id: id, kind: 'handoff' });
+  if (tk.author_id !== u.tg_id && tk.author_id !== toId) await deps.send(env, tk.author_id, `↪️ ${ticketNo(id)} · ${esc(tk.title)} перенаправлена: ${esc(t.assignee_name)} → ${esc(to.full_name)} (решил ${esc(u.full_name)}).`, undefined, { ticket_id: id, kind: 'handoff' });
+  return { ok: true, ticket: tk, text: `↪️ ${ticketNo(id)} перенаправлена: ${esc(to.full_name)}. Таймер «с постановки» идёт дальше, «с принятия» начнётся, когда ${esc(to.full_name)} нажмёт «Принял». Я слежу за сроком.` };
 }

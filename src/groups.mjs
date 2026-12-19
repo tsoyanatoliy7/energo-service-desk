@@ -10,6 +10,45 @@ import { isDeskAdmin } from './teamdir.mjs';
 import { isOwner } from './review.mjs';
 import { isTechTitle } from './tech.mjs';
 import { isCcTitle, takeJoinMode } from './learn.mjs';
+/** «Напиши в группу [название]: текст» / «Опубликуй в группе …: …». [1]/[2] — название группы (может не быть), [3] — текст. */
+// 18.12 Анатолий: «Спроси в группе Operational в разделе информационный портал "кто будет пиццу на обед?"» — это публикация, не задача.
+const POST_VERB = /^(?:пожалуйста[,\s]+)?(?:спроси(?:те)?|напиши(?:те)?|сообщи(?:те)?|опубликуй(?:те)?|отправь(?:те)?|объяви(?:те)?|передай(?:те)?|задай(?:те)? вопрос|выложи(?:те)?|кинь(?:те)?)(?![а-яё])/i;
+/** Разбор команды публикации: {header, body, topic} или null. Текст — в кавычках или после двоеточия. */
+export function parsePost(text) {
+  const s = String(text || '').trim();
+  if (!POST_VERB.test(s) || !/групп|чат|тем[еуы]|раздел/i.test(s)) return null;
+  let body = null, header = s;
+  const q = s.match(/[«"“„]([\s\S]{2,3500})[»"”“]\s*[.!]?\s*$/);
+  if (q) { body = q[1]; header = s.slice(0, q.index); }
+  else { const i = s.indexOf(':'); if (i > 0) { body = s.slice(i + 1); header = s.slice(0, i); } }
+  body = String(body || '').trim();
+  if (body.length < 2) return null;
+  const tm = header.match(/(?:в\s+)?(?:раздел[еау]?|тем[еуа]|топик[еа]?|ветк[еуа])\s+[«"“]?(.+?)[»"”]?\s*$/i);
+  return { header: header.toLowerCase(), body, topic: tm ? tm[1].trim().toLowerCase() : '' };
+}
+/** Какая группа названа в шапке команды: по значимым словам названия; одна офисная — по умолчанию. */
+export function pickGroup(groups, header) {
+  const words = g => String(g.title || '').toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, ' ').split(/\s+/).filter(w => w.length >= 4 && w !== 'energo');
+  const hit = groups.filter(g => words(g).some(w => header.includes(w)));
+  if (hit.length === 1) return hit[0];
+  if (!hit.length && !/групп[еуы]\s+\S/.test(header.replace(/групп[еуы]\s+(в|по)\s/, ''))) { const o = groups.filter(g => g.mode === 'office'); if (o.length === 1) return o[0]; }
+  return null;
+}
+/** Темы (топики) групп-форумов: Telegram не отдаёт боту список, запоминаем по сообщениям. */
+export async function rememberTopic(env, msg) {
+  const tid = msg?.message_thread_id;
+  const name = msg?.forum_topic_created?.name || msg?.forum_topic_edited?.name || msg?.reply_to_message?.forum_topic_created?.name;
+  if (!msg?.chat?.is_forum || !tid || !name) return;
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS group_topics (chat_id INTEGER NOT NULL, thread_id INTEGER NOT NULL, name TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY(chat_id, thread_id))').run();
+  await env.DB.prepare('INSERT INTO group_topics(chat_id,thread_id,name,at) VALUES(?,?,?,?) ON CONFLICT(chat_id,thread_id) DO UPDATE SET name=excluded.name, at=excluded.at').bind(msg.chat.id, tid, String(name).slice(0, 120), iso()).run();
+}
+export async function findTopic(env, chatId, topic) {
+  if (!topic) return { thread_id: null };
+  const rows = (await env.DB.prepare('SELECT thread_id, name FROM group_topics WHERE chat_id=?').bind(chatId).all().catch(() => null))?.results || [];
+  const t = topic.replace(/[«»"“”]/g, '').trim();
+  const r = rows.find(x => x.name.toLowerCase() === t) || rows.find(x => x.name.toLowerCase().includes(t) || t.includes(x.name.toLowerCase()));
+  return r ? { thread_id: r.thread_id, name: r.name } : { missing: true, known: rows.map(x => x.name) };
+}
 
 export const GROUP_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS tg_groups (chat_id INTEGER PRIMARY KEY, title TEXT NOT NULL, department TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, added_by INTEGER, created_at TEXT NOT NULL)`,
@@ -28,7 +67,7 @@ export function guessDepartment(title) {
 
 export async function activeGroups(env, department) {
   // Группа статусов станций (mode tech) — только для наблюдения: ни новостей, ни отчётов.
-  const q = department ? env.DB.prepare("SELECT * FROM tg_groups WHERE active=1 AND COALESCE(mode,'') NOT IN ('tech','cc','intake') AND department=?").bind(department) : env.DB.prepare("SELECT * FROM tg_groups WHERE active=1 AND COALESCE(mode,'') NOT IN ('tech','cc','intake')");
+  const q = department ? env.DB.prepare("SELECT * FROM tg_groups WHERE active=1 AND COALESCE(mode,'') NOT IN ('tech','cc','intake','office') AND department=?").bind(department) : env.DB.prepare("SELECT * FROM tg_groups WHERE active=1 AND COALESCE(mode,'') NOT IN ('tech','cc','intake','office')");
   return (await q.all()).results || [];
 }
 
@@ -88,6 +127,7 @@ export function introText(env, department) {
 // Сообщение в группе. Возвращает true, если обработано.
 export async function onGroupMessage(env, msg, { send, tg, handleText, notifyAssignee, fmt, submit }) {
   const chat = msg.chat, from = msg.from, text0 = (msg.text || msg.caption || '').trim();
+  await rememberTopic(env, msg).catch(() => {});
   const g = await env.DB.prepare('SELECT * FROM tg_groups WHERE chat_id=? AND active=1').bind(chat.id).first();
   if (!g) return true;
   const bot = String(env.BOT_USERNAME || '').toLowerCase();
@@ -115,6 +155,15 @@ export async function onGroupMessage(env, msg, { send, tg, handleText, notifyAss
     return true;
   }
   if (!text) return true;
+  // 18.12 Анатолий: «@бот напиши в группу: …» от руководителя — бот публикует текст здесь же.
+  const pp = parsePost(text);
+  if (pp && ['admin', 'director'].includes(u.role)) {
+    // Здесь же; тема — названная или та, где написали команду.
+    const tp = pp.topic ? await findTopic(env, chat.id, pp.topic) : { thread_id: msg.message_thread_id || null };
+    if (tp.missing) { await send(env, u.tg_id, `Не знаю тему «${esc(pp.topic)}» в «${esc(chat.title)}». Напишите команду прямо в этой теме.`); return true; }
+    await send(env, chat.id, esc(pp.body), undefined, { kind: 'announce', extra: tp.thread_id ? { message_thread_id: tp.thread_id } : {} });
+    return true;
+  }
   const ok = await handleText(env, u, u.tg_id, text);
   if (ok && ok.ok === false) {
     await send(env, chat.id, `${esc(from.first_name || '')}, не могу написать вам в личку. Откройте @${esc(env.BOT_USERNAME)} и нажмите Start, потом повторите.`);
